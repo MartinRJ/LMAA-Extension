@@ -269,14 +269,14 @@ function displayBriefingTitle(briefing) {
 
 function renderHistory() {
   const list = getBriefingsSorted();
-  const term = $("historySearch").value.trim().toLowerCase();
+  const query = $("historySearch").value;
   const el = $("historyList");
   if (!list.length) {
     el.replaceChildren();
     el.textContent = "Keine Briefings vorhanden.";
     return;
   }
-  const visible = list.filter(b => [b.title, b.channel].some(value => (value || "").toLowerCase().includes(term)));
+  const visible = list.filter(b => CORE.matchesHistoryQuery(b, query));
   const items = visible.map(b => {
     const item = document.createElement("div");
     item.className = "history-item";
@@ -292,6 +292,7 @@ function renderHistory() {
     metaEl.className = "history-meta";
     metaEl.textContent = CORE.formatHistoryMeta({
       channel: b.channel,
+      videoId: b.videoId,
       styleName: b.styleName || "",
       dateText: new Date(b.ts).toLocaleString()
     });
@@ -530,6 +531,7 @@ function renderDetailHeader(b) {
 
   const restMeta = CORE.formatDetailMeta({
     channel: "",
+    videoId: b.videoId,
     dateText: new Date(b.ts).toLocaleString(),
     styleName: b.styleName || "Unbekannt",
     model: b.model || ""
@@ -687,6 +689,7 @@ function showHome() {
   $("view-home").style.display = "block";
   currentBriefing = null;
   renderHistory();
+  updateUrlRunningHint();
 }
 
 addEventListener("popstate", event => {
@@ -751,48 +754,9 @@ function log(msg) {
   el.scrollTop = el.scrollHeight;
 }
 
-/* YouTube URL parser – faithful port of android/.../YoutubeUrlParser.kt */
-const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
-const URL_RE = /https?:\/\/[^\s<>"']+/gi;
-const LONG_HOSTS = new Set(["youtube.com", "www.youtube.com", "m.youtube.com"]);
-const TRAILING_PUNCT = /[.,;:!?)\]}']+$/;
-
+/* YouTube URL parser – shared in lmaa-core.js */
 function extractVideoId(input) {
-  if (!input || !input.trim()) return null;
-  const urlMatches = input.match(URL_RE);
-  if (!urlMatches) return null;
-  const ids = new Set();
-  for (const raw of urlMatches) {
-    const cleaned = raw.replace(TRAILING_PUNCT, "");
-    const id = parseYoutubeCandidate(cleaned);
-    if (id) ids.add(id);
-  }
-  if (ids.size === 1) return ids.values().next().value;
-  return null;
-}
-
-function parseYoutubeCandidate(candidate) {
-  let url;
-  try { url = new URL(candidate); } catch { return null; }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-  if (url.username || url.password || (url.port && url.port !== "")) return null;
-  const host = url.hostname.toLowerCase();
-  let videoId = null;
-  if (host === "youtu.be") {
-    const segments = url.pathname.split("/").filter(Boolean);
-    if (segments.length === 1) videoId = segments[0];
-  } else if (LONG_HOSTS.has(host)) {
-    const segments = url.pathname.split("/").filter(Boolean);
-    if (segments.length === 1 && segments[0] === "watch") {
-      videoId = url.searchParams.get("v");
-    } else if (segments.length === 2 && (segments[0] === "shorts" || segments[0] === "live")) {
-      videoId = segments[1];
-    } else if (segments.length === 2 && segments[0] === "embed") {
-      videoId = segments[1];
-    }
-  }
-  if (videoId && VIDEO_ID_RE.test(videoId)) return videoId;
-  return null;
+  return CORE.extractVideoId(input);
 }
 
 function providerError(code, message) {
@@ -1002,15 +966,16 @@ async function runAnalysis(url, question, checkDuplicate, recovered) {
 
   if (!SET.openaiKey) return alert("OpenAI API-Key fehlt. Bitte klicke auf 'Verwaltung'.");
 
-  const job = { id: recovered.id, url, question, style: structuredClone(recovered.style || getActiveStyle()), phase: "fetching", paused: !$("focusPanel").hidden && !question, background: false, cancelled: false };
+  const job = { id: recovered.id, videoId: vid, url, question, style: structuredClone(recovered.style || getActiveStyle()), phase: "fetching", status: "running", paused: !$("focusPanel").hidden && !question, background: false, cancelled: false, failed: false };
   activeJob = job;
   $("statusLog").textContent = "";
   $("analyzeBtn").disabled = true;
   $("cancelAnalysisBtn").hidden = false;
+  updateUrlRunningHint();
 
   let completed = false;
   try {
-    await chrome.storage.local.set({ ["lmaa_job_" + job.id]: { id: job.id, url, question, style: job.style, ts: Date.now() } });
+    await chrome.storage.local.set({ ["lmaa_job_" + job.id]: { id: job.id, videoId: vid, url, question, style: job.style, status: "running", ts: Date.now() } });
     // 1. YouTube oEmbed
     log("Lade Video-Metadaten...");
     const oembed = await fetchOEmbed(vid);
@@ -1113,7 +1078,6 @@ async function runAnalysis(url, question, checkDuplicate, recovered) {
     await saveBriefing(b);
     completed = true;
 
-    if (!job.background && !job.paused) $("ytUrl").value = "";
     log("Fertig!");
     renderHistory();
     const shouldAutoOpen = CORE.shouldAutoOpenCompletedBriefing({
@@ -1127,17 +1091,80 @@ async function runAnalysis(url, question, checkDuplicate, recovered) {
     else showBriefingReadyToast(b);
 
   } catch (err) {
+    job.failed = true;
+    job.status = "failed";
+    if (!job.cancelled) {
+      try {
+        await chrome.storage.local.set({ ["lmaa_job_" + job.id]: { id: job.id, videoId: vid, url, question, style: job.style, status: "failed", ts: Date.now() } });
+      } catch (_) {}
+    }
     log("Fehler: " + err.message);
   } finally {
+    if (completed) {
+      job.done = true;
+      job.status = "done";
+    } else if (job.cancelled) {
+      job.status = "cancelled";
+    }
     if (completed || job.cancelled) await chrome.storage.local.remove("lmaa_job_" + job.id);
     if (activeJob === job) {
       activeJob = null;
       $("analyzeBtn").disabled = false;
       $("cancelAnalysisBtn").hidden = true;
     }
+    updateUrlRunningHint();
     setTimeout(renderRecovery, 0);
   }
 }
+
+/* Focus & running-job state (declared before init to avoid TDZ). */
+let activeJob = null;
+let focusUrl = "";
+let urlRunningHintSeq = 0;
+
+async function getActiveAnalysisLockNames() {
+  try {
+    if (!navigator.locks || typeof navigator.locks.query !== "function") return null;
+    const state = await navigator.locks.query();
+    return (state && Array.isArray(state.held) ? state.held : [])
+      .map(lock => lock && lock.name)
+      .filter(Boolean);
+  } catch (_) {
+    return null;
+  }
+}
+
+function updateUrlRunningHint() {
+  const hintEl = $("urlRunningHint");
+  const urlEl = $("ytUrl");
+  if (!hintEl || !urlEl) return;
+  const seq = ++urlRunningHintSeq;
+  const videoId = extractVideoId(urlEl.value);
+  if (!videoId) {
+    hintEl.hidden = true;
+    return;
+  }
+  if (CORE.hasRunningJobForVideo(videoId, { activeJob })) {
+    hintEl.hidden = false;
+    return;
+  }
+  Promise.all([
+    chrome.storage.local.get(null).catch(() => ({})),
+    getActiveAnalysisLockNames()
+  ]).then(([allStorage, activeLockNames]) => {
+    if (seq !== urlRunningHintSeq) return;
+    const latestVideoId = extractVideoId(urlEl.value);
+    const isRunning = Boolean(latestVideoId) && CORE.hasRunningJobForVideo(latestVideoId, {
+      activeJob,
+      storageJobs: allStorage,
+      activeLockNames
+    });
+    hintEl.hidden = !isRunning;
+  });
+}
+
+$("ytUrl").addEventListener("input", updateUrlRunningHint);
+$("ytUrl").addEventListener("change", updateUrlRunningHint);
 
 /* ───── Init ───── */
 (async () => {
@@ -1146,11 +1173,13 @@ async function runAnalysis(url, question, checkDuplicate, recovered) {
   renderHistory();
   updateActiveStyle();
   await renderRecovery();
+  updateUrlRunningHint();
   history.replaceState({ view: "home" }, "");
 
   const requestedUrl = new URL(location.href).searchParams.get("youtubeUrl");
   if (extractVideoId(requestedUrl || "")) {
     $("ytUrl").value = requestedUrl;
+    updateUrlRunningHint();
     return;
   }
 
@@ -1159,6 +1188,7 @@ async function runAnalysis(url, question, checkDuplicate, recovered) {
     const clipboardVideoId = extractVideoId(clipboardText);
     if (clipboardVideoId && confirm("Soll ich die YouTube-URL aus der Zwischenablage benutzen?")) {
       $("ytUrl").value = CORE.canonicalUrl(clipboardVideoId);
+      updateUrlRunningHint();
       $("analyzeBtn").click();
     }
   } catch (_) {
@@ -1167,8 +1197,6 @@ async function runAnalysis(url, question, checkDuplicate, recovered) {
 })();
 
 /* Focus control: stop before the first model request, otherwise preserve regular result. */
-let activeJob = null;
-let focusUrl = "";
 $("analyzeBtn").addEventListener("click", () => { if (!activeJob) analyze(); });
 $("focusedBtn").addEventListener("click", () => {
   if (duplicateResolver) closeDuplicateDialog("cancel");
@@ -1192,10 +1220,23 @@ $("focusCancel").addEventListener("click", () => {
   if (activeJob) { activeJob.paused = false; activeJob.background = false; activeJob.resume?.(); }
 });
 $("cancelAnalysisBtn").addEventListener("click", () => {
-  if (activeJob) { activeJob.cancelled = true; activeJob.paused = false; activeJob.resume?.(); }
+  const cancelledJob = activeJob;
+  if (cancelledJob) {
+    cancelledJob.cancelled = true;
+    cancelledJob.status = "cancelled";
+    cancelledJob.paused = false;
+    cancelledJob.resume?.();
+  }
   activeJob = null;
   $("analyzeBtn").disabled = false;
   $("cancelAnalysisBtn").hidden = true;
+  if (cancelledJob?.id) {
+    Promise.resolve(chrome.storage.local.remove("lmaa_job_" + cancelledJob.id))
+      .catch(() => {})
+      .finally(updateUrlRunningHint);
+  } else {
+    updateUrlRunningHint();
+  }
   log("Analyse abgebrochen.");
 });
 function updateActiveStyle() { $("activeStyleLabel").textContent = "Aktiver Stil: " + getActiveStyle().name; }
@@ -1203,6 +1244,7 @@ $("regenerateBtn").addEventListener("click", () => {
   if (!currentBriefing || activeJob) return;
   const url = CORE.canonicalUrl(currentBriefing.videoId);
   showHome(); $("ytUrl").value = url;
+  updateUrlRunningHint();
   analyze(url, "", false);
 });
 function downloadFile(text, name, type) {
@@ -1350,6 +1392,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
     }
     syncToastTitles(BRIEFINGS);
     renderHistory();
+  }
+  if (Object.keys(changes).some(key => key.startsWith("lmaa_job_"))) {
+    updateUrlRunningHint();
   }
 });
 

@@ -726,17 +726,160 @@
     };
   }
 
+  const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+  const URL_RE = /https?:\/\/[^\s<>"']+/gi;
+  const LONG_HOSTS = new Set(["youtube.com", "www.youtube.com", "m.youtube.com"]);
+  const TRAILING_PUNCT = /[.,;:!?)\]}']+$/;
+  const RUNNING_JOB_STATUSES = new Set(["running", "active", "fetching", "generating", "in_progress"]);
+  const TERMINAL_JOB_STATES = new Set(["done", "completed", "cancelled", "canceled", "failed", "error", "aborted", "idle"]);
+
+  function parseYoutubeCandidate(candidate) {
+    let url;
+    try { url = new URL(candidate); } catch (_) { return null; }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (url.username || url.password || (url.port && url.port !== "")) return null;
+    const host = url.hostname.toLowerCase();
+    let videoId = null;
+    if (host === "youtu.be") {
+      const segments = url.pathname.split("/").filter(Boolean);
+      if (segments.length === 1) videoId = segments[0];
+    } else if (LONG_HOSTS.has(host)) {
+      const segments = url.pathname.split("/").filter(Boolean);
+      if (segments.length === 1 && segments[0] === "watch") {
+        videoId = url.searchParams.get("v");
+      } else if (segments.length === 2 && (segments[0] === "shorts" || segments[0] === "live")) {
+        videoId = segments[1];
+      } else if (segments.length === 2 && segments[0] === "embed") {
+        videoId = segments[1];
+      }
+    }
+    if (videoId && VIDEO_ID_RE.test(videoId)) return videoId;
+    return null;
+  }
+
+  function extractVideoId(input) {
+    if (typeof input !== "string" || !input.trim()) return null;
+    const urlMatches = input.match(URL_RE);
+    if (!urlMatches) return null;
+    const ids = new Set();
+    for (const raw of urlMatches) {
+      const cleaned = raw.replace(TRAILING_PUNCT, "");
+      const id = parseYoutubeCandidate(cleaned);
+      if (id) ids.add(id);
+    }
+    if (ids.size === 1) return ids.values().next().value;
+    return null;
+  }
+
+  function formatShortVideoUrl(videoId) {
+    return typeof videoId === "string" && VIDEO_ID_RE.test(videoId) ? "?v=" + videoId : "";
+  }
+
+  function matchesHistoryQuery(briefing, rawQuery) {
+    if (!briefing || typeof briefing !== "object") return false;
+    const query = typeof rawQuery === "string" ? rawQuery.trim().toLowerCase() : "";
+    if (!query) return true;
+    const candidates = [
+      briefing.title,
+      briefing.channel,
+      briefing.videoId,
+      formatShortVideoUrl(briefing.videoId)
+    ];
+    return candidates.some(value => typeof value === "string" && value.toLowerCase().includes(query));
+  }
+
+  function resolveJobVideoId(job) {
+    if (!job || typeof job !== "object") return null;
+    if (typeof job.videoId === "string" && VIDEO_ID_RE.test(job.videoId)) return job.videoId;
+    if (typeof job.url === "string") return extractVideoId(job.url);
+    return null;
+  }
+
+  function isTerminalJob(job) {
+    if (!job || typeof job !== "object") return true;
+    if (job.cancelled || job.done || job.completed || job.failed) return true;
+    if (typeof job.status === "string" && TERMINAL_JOB_STATES.has(job.status.trim().toLowerCase())) return true;
+    if (typeof job.phase === "string" && TERMINAL_JOB_STATES.has(job.phase.trim().toLowerCase())) return true;
+    return false;
+  }
+
+  function isActiveLocalJob(job) {
+    if (isTerminalJob(job)) return false;
+    if (typeof job.status === "string" && job.status.trim()) {
+      if (!RUNNING_JOB_STATUSES.has(job.status.trim().toLowerCase())) return false;
+    }
+    return true;
+  }
+
+  function normalizeLockNameSet(activeLockNames) {
+    if (activeLockNames === null || activeLockNames === undefined) return null;
+    if (!(activeLockNames instanceof Set) && !Array.isArray(activeLockNames)) return null;
+    const names = new Set();
+    for (const entry of activeLockNames) {
+      if (typeof entry === "string" && entry) names.add(entry);
+      else if (entry && typeof entry.name === "string" && entry.name) names.add(entry.name);
+    }
+    return names;
+  }
+
+  function collectStorageJobs(storageJobs) {
+    if (Array.isArray(storageJobs)) return storageJobs;
+    if (!storageJobs || typeof storageJobs !== "object") return [];
+    const jobs = [];
+    for (const [key, value] of Object.entries(storageJobs)) {
+      if (key.startsWith("lmaa_job_") && value && typeof value === "object") {
+        jobs.push(value);
+      }
+    }
+    return jobs;
+  }
+
+  function hasRunningJobForVideo(videoId, state) {
+    if (!formatShortVideoUrl(videoId)) return false;
+    const params = state && typeof state === "object" ? state : {};
+
+    if (params.activeJob && resolveJobVideoId(params.activeJob) === videoId && isActiveLocalJob(params.activeJob)) {
+      return true;
+    }
+
+    const jobs = collectStorageJobs(params.storageJobs);
+    if (!jobs.length) return false;
+    const lockNames = normalizeLockNameSet(params.activeLockNames);
+
+    for (const job of jobs) {
+      if (resolveJobVideoId(job) !== videoId) continue;
+      if (isTerminalJob(job)) continue;
+      const status = typeof job.status === "string" ? job.status.trim().toLowerCase() : "";
+      const phase = typeof job.phase === "string" ? job.phase.trim().toLowerCase() : "";
+      if (status && !RUNNING_JOB_STATUSES.has(status)) continue;
+
+      if (lockNames !== null) {
+        if (typeof job.id === "string" && job.id && lockNames.has("lmaa-analysis-" + job.id)) {
+          return true;
+        }
+        continue;
+      }
+
+      if (RUNNING_JOB_STATUSES.has(status) || RUNNING_JOB_STATUSES.has(phase)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function formatHistoryMeta(meta) {
     const m = meta && typeof meta === "object" ? meta : {};
     const channel = sanitizeVideoChannel(m.channel);
+    const shortUrl = formatShortVideoUrl(m.videoId);
     const styleName = typeof m.styleName === "string" ? m.styleName.trim() : "";
     const dateText = typeof m.dateText === "string" ? m.dateText.trim() : "";
-    return [channel, styleName, dateText].filter(Boolean).join(" · ");
+    return [channel, shortUrl, styleName, dateText].filter(Boolean).join(" · ");
   }
 
   function formatDetailMeta(meta) {
     const m = meta && typeof meta === "object" ? meta : {};
     const channel = sanitizeVideoChannel(m.channel);
+    const shortUrl = formatShortVideoUrl(m.videoId);
     const dateText = typeof m.dateText === "string" ? m.dateText.trim() : "";
     const styleName = typeof m.styleName === "string" ? m.styleName.trim() : "";
     const model = typeof m.model === "string" ? m.model.trim() : "";
@@ -745,6 +888,7 @@
     if (dateText) parts.push("Erstellt: " + dateText);
     if (styleName) parts.push("Stil: " + styleName);
     if (model) parts.push("Modell: " + model);
+    if (shortUrl) parts.push(shortUrl);
     return parts.join(" · ");
   }
 
@@ -765,6 +909,10 @@
     DEFAULT_RAPIDAPI_ENDPOINT,
     BROKEN_RAPIDAPI_ENDPOINT,
     canonicalUrl,
+    extractVideoId,
+    formatShortVideoUrl,
+    matchesHistoryQuery,
+    hasRunningJobForVideo,
     buildRapidApiRequest,
     parseRapidApiCurl,
     chunkSource,

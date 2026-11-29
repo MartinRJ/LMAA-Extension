@@ -1662,3 +1662,614 @@ test("lmaa.js edits title and channel via modal, syncs across video briefings an
   assert.equal(getEl("toastContainer").children.length, 1);
   assert.equal(getEl("toastContainer").children[0].children[0].children[1].textContent, "Hintergrund Video");
 });
+
+test("formatShortVideoUrl returns ?v=<videoId> only for valid 11-char YouTube IDs", () => {
+  assert.equal(Core.formatShortVideoUrl("NmHhXoTckcM"), "?v=NmHhXoTckcM");
+  assert.equal(Core.formatShortVideoUrl("aB09_-xYz12"), "?v=aB09_-xYz12");
+  for (const invalid of ["", "   ", "short", "tooLong12345", "NmHhXoTckc!", " NmHhXoTckcM", null, undefined, 12345678901, {}]) {
+    assert.equal(Core.formatShortVideoUrl(invalid), "");
+  }
+});
+
+test("matchesHistoryQuery matches title, channel, videoId and ?v=<videoId> case-insensitively", () => {
+  const briefing = {
+    id: "b1",
+    videoId: "NmHhXoTckcM",
+    title: "Quantencomputer einfach erklärt",
+    channel: "Wissen Kompakt"
+  };
+  assert.equal(Core.matchesHistoryQuery(briefing, ""), true);
+  assert.equal(Core.matchesHistoryQuery(briefing, "   \t\n "), true);
+  assert.equal(Core.matchesHistoryQuery(briefing, null), true);
+  assert.equal(Core.matchesHistoryQuery(briefing, undefined), true);
+  assert.equal(Core.matchesHistoryQuery(briefing, "QUANTEN"), true);
+  assert.equal(Core.matchesHistoryQuery(briefing, "kompakt"), true);
+  assert.equal(Core.matchesHistoryQuery(briefing, "nmhhxotckcm"), true);
+  assert.equal(Core.matchesHistoryQuery(briefing, "TCKCM"), true);
+  assert.equal(Core.matchesHistoryQuery(briefing, "?v=NmHhXoTckcM"), true);
+  assert.equal(Core.matchesHistoryQuery(briefing, "?V=nmhh"), true);
+  assert.equal(Core.matchesHistoryQuery(briefing, "nicht-vorhanden"), false);
+  assert.equal(Core.matchesHistoryQuery({ title: "", channel: "", videoId: "dQw4w9WgXcQ" }, "?v=dqw4w9wgxcq"), true);
+  assert.equal(Core.matchesHistoryQuery(null, "test"), false);
+  assert.equal(Core.matchesHistoryQuery(undefined, ""), false);
+});
+
+test("formatHistoryMeta and formatDetailMeta integrate optional short video URL cleanly", () => {
+  assert.equal(
+    Core.formatHistoryMeta({
+      channel: "Kanal A",
+      videoId: "NmHhXoTckcM",
+      styleName: "Standard",
+      dateText: "29.11.2026"
+    }),
+    "Kanal A · ?v=NmHhXoTckcM · Standard · 29.11.2026"
+  );
+  assert.equal(
+    Core.formatHistoryMeta({
+      channel: "",
+      videoId: "NmHhXoTckcM",
+      styleName: "Standard",
+      dateText: "29.11.2026"
+    }),
+    "?v=NmHhXoTckcM · Standard · 29.11.2026"
+  );
+  assert.equal(
+    Core.formatHistoryMeta({
+      channel: "   ",
+      videoId: "invalid",
+      styleName: "Standard",
+      dateText: "29.11.2026"
+    }),
+    "Standard · 29.11.2026"
+  );
+
+  assert.equal(
+    Core.formatDetailMeta({
+      channel: "Kanal A",
+      videoId: "NmHhXoTckcM",
+      dateText: "29.11.2026",
+      styleName: "Standard",
+      model: "gpt-5.6-sol"
+    }),
+    "Kanal: Kanal A · Erstellt: 29.11.2026 · Stil: Standard · Modell: gpt-5.6-sol · ?v=NmHhXoTckcM"
+  );
+  assert.equal(
+    Core.formatDetailMeta({
+      channel: "",
+      videoId: "NmHhXoTckcM",
+      dateText: "29.11.2026",
+      styleName: "Standard",
+      model: ""
+    }),
+    "Erstellt: 29.11.2026 · Stil: Standard · ?v=NmHhXoTckcM"
+  );
+  assert.equal(
+    Core.formatDetailMeta({ videoId: "NmHhXoTckcM" }),
+    "?v=NmHhXoTckcM"
+  );
+  assert.equal(
+    Core.formatDetailMeta({ channel: "", videoId: "bad-id", dateText: "29.11.2026" }),
+    "Erstellt: 29.11.2026"
+  );
+});
+
+test("hasRunningJobForVideo detects active local and cross-tab jobs while ignoring orphaned or finished jobs", () => {
+  const vid = "NmHhXoTckcM";
+  const otherVid = "dQw4w9WgXcQ";
+
+  // Invalid videoId always false
+  assert.equal(Core.hasRunningJobForVideo("bad", { activeJob: { videoId: "bad", phase: "fetching", cancelled: false } }), false);
+  assert.equal(Core.hasRunningJobForVideo("", {}), false);
+
+  // Own-tab activeJob (by videoId or url)
+  assert.equal(
+    Core.hasRunningJobForVideo(vid, {
+      activeJob: { id: "j1", videoId: vid, url: "https://youtu.be/" + vid, phase: "fetching", paused: false, background: false, cancelled: false }
+    }),
+    true
+  );
+  assert.equal(
+    Core.hasRunningJobForVideo(vid, {
+      activeJob: { id: "j2", url: "https://www.youtube.com/watch?v=" + vid, phase: "generating", cancelled: false }
+    }),
+    true
+  );
+  // Different videoId or cancelled/terminal activeJob -> false
+  assert.equal(
+    Core.hasRunningJobForVideo(otherVid, {
+      activeJob: { id: "j1", videoId: vid, phase: "fetching", cancelled: false }
+    }),
+    false
+  );
+  assert.equal(
+    Core.hasRunningJobForVideo(vid, {
+      activeJob: { id: "j1", videoId: vid, phase: "fetching", cancelled: true }
+    }),
+    false
+  );
+  for (const terminal of [
+    { id: "j1", videoId: vid, done: true },
+    { id: "j1", videoId: vid, completed: true },
+    { id: "j1", videoId: vid, failed: true },
+    { id: "j1", videoId: vid, phase: "done" },
+    { id: "j1", videoId: vid, phase: "failed" },
+    { id: "j1", videoId: vid, status: "cancelled" },
+    { id: "j1", videoId: vid, status: "failed" },
+    { id: "j1", videoId: vid, status: "done" }
+  ]) {
+    assert.equal(Core.hasRunningJobForVideo(vid, { activeJob: terminal }), false);
+  }
+
+  // Cross-tab storageJobs with activeLockNames (storage map and array forms)
+  const storageMap = {
+    lmaa_settings: { model: "gpt-5.6-sol" },
+    lmaa_job_tab2: { id: "tab2", url: "https://youtu.be/" + vid, status: "running", ts: 1000 }
+  };
+  assert.equal(
+    Core.hasRunningJobForVideo(vid, {
+      activeJob: null,
+      storageJobs: storageMap,
+      activeLockNames: ["lmaa-analysis-tab2"]
+    }),
+    true
+  );
+  assert.equal(
+    Core.hasRunningJobForVideo(vid, {
+      activeJob: null,
+      storageJobs: [{ id: "tab2", videoId: vid, ts: 1000 }],
+      activeLockNames: new Set(["lmaa-analysis-tab2"])
+    }),
+    true
+  );
+
+  // Orphaned recovery job without held lock must NOT be reported as running
+  assert.equal(
+    Core.hasRunningJobForVideo(vid, {
+      activeJob: null,
+      storageJobs: storageMap,
+      activeLockNames: []
+    }),
+    false
+  );
+  assert.equal(
+    Core.hasRunningJobForVideo(vid, {
+      activeJob: null,
+      storageJobs: { lmaa_job_orphan: { id: "orphan", url: "https://youtu.be/" + vid, ts: 1000 } },
+      activeLockNames: ["lmaa-analysis-other"]
+    }),
+    false
+  );
+
+  // Failed/cancelled storage job must NOT be reported as running even if lock is still present
+  assert.equal(
+    Core.hasRunningJobForVideo(vid, {
+      activeJob: null,
+      storageJobs: { lmaa_job_failed: { id: "failed", videoId: vid, status: "failed", ts: 1000 } },
+      activeLockNames: ["lmaa-analysis-failed"]
+    }),
+    false
+  );
+
+  // Without activeLockNames: explicit running status matches, legacy record without status does not
+  assert.equal(
+    Core.hasRunningJobForVideo(vid, {
+      activeJob: null,
+      storageJobs: { lmaa_job_run: { id: "run", videoId: vid, status: "running", ts: 1000 } }
+    }),
+    true
+  );
+  assert.equal(
+    Core.hasRunningJobForVideo(vid, {
+      activeJob: null,
+      storageJobs: { lmaa_job_old: { id: "old", url: "https://youtu.be/" + vid, ts: 1000 } }
+    }),
+    false
+  );
+});
+
+test("UI defines running-job hint near #ytUrl and wires short URL/search helpers", () => {
+  const html = fs.readFileSync(__dirname + "/lmaa.html", "utf8");
+  assert.match(html, /id="urlRunningHint"[^>]*hidden[^>]*role="status"[^>]*aria-live="polite"/);
+  assert.match(html, /Für diesen Link läuft bereits eine Analyse\./);
+
+  const source = fs.readFileSync(__dirname + "/lmaa.js", "utf8");
+  assert.match(source, /CORE\.matchesHistoryQuery\s*\(/);
+  assert.match(source, /CORE\.hasRunningJobForVideo\s*\(/);
+});
+
+test("lmaa.js displays and searches short video URLs and shows KISS running-job hint for local and cross-tab jobs", async () => {
+  const vm = require("node:vm");
+  const Data = require("./lmaa-data.js");
+
+  class FakeElement {
+    constructor(tagName = "div", id = "") {
+      this.tagName = tagName.toUpperCase();
+      this.id = id;
+      this.value = "";
+      this.textContent = "";
+      this.innerHTML = "";
+      this.hidden = false;
+      this.disabled = false;
+      this.title = "";
+      this.style = {};
+      this.dataset = {};
+      this.attributes = {};
+      this.children = [];
+      this.parentNode = null;
+      this._listeners = new Map();
+      this._classes = new Set();
+      this.classList = {
+        add: (...names) => names.forEach(n => this._classes.add(n)),
+        remove: (...names) => names.forEach(n => this._classes.delete(n)),
+        contains: name => this._classes.has(name)
+      };
+    }
+    set className(value) {
+      this._classes = new Set(String(value || "").split(/\s+/).filter(Boolean));
+    }
+    get className() {
+      return Array.from(this._classes).join(" ");
+    }
+    setAttribute(name, value) {
+      this.attributes[name] = String(value);
+      if (name === "title") this.title = String(value);
+    }
+    getAttribute(name) { return this.attributes[name] ?? null; }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    dispatchEvent(type, extra = {}) {
+      let stopped = false;
+      const event = {
+        type,
+        target: this,
+        preventDefault() {},
+        stopPropagation() { stopped = true; },
+        ...extra
+      };
+      let node = this;
+      while (node) {
+        for (const fn of node._listeners.get(type) || []) fn(event);
+        if (stopped) break;
+        node = node.parentNode;
+      }
+    }
+    append(...nodes) {
+      for (const child of nodes) {
+        child.parentNode = this;
+        this.children.push(child);
+      }
+    }
+    replaceChildren(...nodes) {
+      this.children.forEach(c => { c.parentNode = null; });
+      this.children = [];
+      this.append(...nodes);
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+    querySelectorAll() { return []; }
+    focus() {}
+    select() {}
+    click() { this.dispatchEvent("click"); }
+  }
+
+  const elements = new Map();
+  const getEl = id => {
+    if (!elements.has(id)) elements.set(id, new FakeElement("div", id));
+    return elements.get(id);
+  };
+  for (const id of [
+    "view-home", "view-detail", "ytUrl", "urlRunningHint", "activeStyleLabel", "analyzeBtn", "focusedBtn",
+    "cancelAnalysisBtn", "focusPanel", "focusInput", "focusSubmit", "focusCancel",
+    "recoveryActions", "statusLog", "historySearch", "historyList", "backBtn",
+    "detailTitle", "detailMeta", "detailContent", "copyBtn", "shareBtn", "regenerateBtn",
+    "deleteBtn", "chatMessages", "chatForm", "chatInput", "chatSend", "chatRetry",
+    "chatStatus", "manageBtn", "manageOverlay", "manageClose", "cfgOpenai",
+    "deleteOpenaiKey", "cfgModel", "cfgStyleSelect", "btnNewStyle", "btnDeleteStyle",
+    "cfgStyleName", "cfgStyleLanguage", "cfgStylePrompt", "cfgRapidapiMode",
+    "cfgRapidapiKey", "deleteRapidapiKey", "rapidapiUsage", "cfgRapidapiEndpoint",
+    "cfgRapidapiMethod", "cfgRapidapiHeaders", "cfgRapidapiBody", "cfgRapidapiTimeout",
+    "cfgRapidapiLimit", "cfgRapidapiCodes", "cfgCurl", "importCurl", "rapidapiDefaults",
+    "cfgSave", "exportHistory", "importHistory", "transferStatus", "wipeBtn",
+    "duplicateOverlay", "duplicateOpenLink", "duplicateCancelBtn", "duplicateNewBtn",
+    "editMetaOverlay", "editMetaHeading", "editMetaLabel", "editMetaInput",
+    "editMetaCancelBtn", "editMetaSaveBtn", "toastContainer"
+  ]) getEl(id);
+  getEl("urlRunningHint").hidden = true;
+  getEl("focusPanel").hidden = true;
+  getEl("cancelAnalysisBtn").hidden = true;
+  getEl("manageOverlay").className = "overlay";
+  getEl("duplicateOverlay").className = "overlay";
+  getEl("editMetaOverlay").className = "overlay";
+  getEl("editMetaOverlay").hidden = true;
+  getEl("view-detail").style.display = "none";
+
+  const storage = {
+    lmaa_settings: {
+      openaiKey: "synthetic-key",
+      model: "gpt-5.6-sol",
+      activeStyleId: "std",
+      styles: [{ id: "std", name: "Standard", prompt: "Standard", isBuiltIn: true }],
+      rapidapiMode: "primary",
+      rapidapiKey: "synthetic-rapid",
+      rapidapiEndpoint: Core.DEFAULT_RAPIDAPI_ENDPOINT,
+      rapidapiMethod: "GET",
+      rapidapiHeaders:
+        "X-RapidAPI-Host: youtube-transcripts.p.rapidapi.com\n" +
+        "X-RapidAPI-Key: {{rapidapi_key}}\nAccept: application/json",
+      rapidapiBody: "",
+      rapidapiTimeoutMs: 30000,
+      rapidapiMaxBytes: 2000000,
+      rapidapiSuccessCodes: [200],
+      rapidapiUsage: { month: "2026-11", attempts: 0, successes: 0 }
+    },
+    lmaa_briefings: [
+      {
+        id: "b-1",
+        videoId: "NmHhXoTckcM",
+        title: "Erstes Video",
+        channel: "Kanal Eins",
+        markdown: "# Eins",
+        ts: 2000,
+        model: "gpt-5.6-sol",
+        styleName: "Standard",
+        transcript: { content: "[00:00:01] Eins", label: "TRANSKRIPT" },
+        messages: []
+      },
+      {
+        id: "b-2",
+        videoId: "dQw4w9WgXcQ",
+        title: "Zweites Video",
+        channel: "",
+        markdown: "# Zwei",
+        ts: 1000,
+        model: "gpt-5.6-sol",
+        styleName: "Kurz",
+        transcript: { content: "[00:00:01] Zwei", label: "TRANSKRIPT" },
+        messages: []
+      }
+    ]
+  };
+  const storageListeners = [];
+  const heldLocks = new Set();
+  let uuidCounter = 0;
+  let releaseOpenAi = null;
+
+  const sandbox = {
+    LmaaCore: Core,
+    LmaaData: Data,
+    console,
+    setTimeout,
+    clearTimeout,
+    URL,
+    Blob,
+    TextDecoder,
+    AbortSignal,
+    structuredClone,
+    crypto: { randomUUID: () => "run-uuid-" + (++uuidCounter) },
+    alert: () => {},
+    confirm: () => true,
+    location: { href: "chrome-extension://test/lmaa.html", reload() {} },
+    history: { pushState() {}, replaceState() {}, back() {} },
+    addEventListener() {},
+    getComputedStyle: el => ({ display: !el.hidden && el.classList.contains("on") ? "flex" : "none" }),
+    document: {
+      getElementById: getEl,
+      createElement: tag => new FakeElement(tag),
+      querySelectorAll: selector => selector === ".overlay"
+        ? [getEl("manageOverlay"), getEl("duplicateOverlay"), getEl("editMetaOverlay")]
+        : []
+    },
+    navigator: {
+      locks: {
+        request: async (name, fn) => {
+          heldLocks.add(name);
+          try {
+            return await fn();
+          } finally {
+            heldLocks.delete(name);
+          }
+        },
+        query: async () => ({ held: Array.from(heldLocks).map(name => ({ name })) })
+      },
+      clipboard: { readText: async () => "" }
+    },
+    chrome: {
+      storage: {
+        local: {
+          get: async keys => {
+            if (keys === null || keys === undefined) return structuredClone(storage);
+            const list = Array.isArray(keys) ? keys : [keys];
+            const out = {};
+            for (const key of list) if (key in storage) out[key] = structuredClone(storage[key]);
+            return out;
+          },
+          set: async obj => {
+            const changes = {};
+            for (const [k, v] of Object.entries(obj)) {
+              changes[k] = { oldValue: structuredClone(storage[k]), newValue: structuredClone(v) };
+              storage[k] = structuredClone(v);
+            }
+            for (const fn of storageListeners) fn(changes, "local");
+          },
+          remove: async key => {
+            const keys = Array.isArray(key) ? key : [key];
+            const changes = {};
+            for (const k of keys) {
+              if (k in storage) {
+                changes[k] = { oldValue: structuredClone(storage[k]), newValue: undefined };
+                delete storage[k];
+              }
+            }
+            if (Object.keys(changes).length) {
+              for (const fn of storageListeners) fn(changes, "local");
+            }
+          },
+          clear: cb => { cb && cb(); }
+        },
+        onChanged: { addListener: fn => storageListeners.push(fn) }
+      }
+    },
+    fetch: async url => {
+      const s = String(url);
+      if (s.includes("/oembed")) {
+        return { ok: true, status: 200, json: async () => ({ title: "Laufendes Video", author_name: "Kanal Live" }) };
+      }
+      if (s.includes("rapidapi.com")) {
+        const bytes = Buffer.from('{"transcript":"[00:00:01] Hallo"}', "utf8");
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+        };
+      }
+      if (s.includes("api.openai.com/v1/responses")) {
+        await new Promise(resolve => { releaseOpenAi = resolve; });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            output: [{ type: "message", content: [{ type: "output_text", text: "# Fertig" }] }]
+          })
+        };
+      }
+      throw new Error("Unexpected fetch: " + s);
+    }
+  };
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(__dirname + "/lmaa.js", "utf8"), ctx, { filename: "lmaa.js" });
+  await new Promise(resolve => setTimeout(resolve, 25));
+
+  // 1. History cards display ?v=<videoId> via textContent (no innerHTML), and search matches videoId & ?v=<videoId>
+  assert.equal(getEl("historyList").innerHTML, "");
+  const initialCards = getEl("historyList").children;
+  assert.equal(initialCards.length, 2);
+  assert.ok(initialCards[0].children[0].children[1].textContent.includes("?v=NmHhXoTckcM"));
+  assert.ok(initialCards[1].children[0].children[1].textContent.includes("?v=dQw4w9WgXcQ"));
+  assert.equal(initialCards[1].children[0].children[1].textContent.startsWith("?v=dQw4w9WgXcQ"), true);
+
+  const historySearch = getEl("historySearch");
+  historySearch.value = "dqw4w9wgxcq";
+  historySearch.dispatchEvent("input");
+  assert.equal(getEl("historyList").children.length, 1);
+  assert.equal(getEl("historyList").children[0].children[0].children[0].textContent, "Zweites Video");
+
+  historySearch.value = "?V=NMHHXOTCKCM";
+  historySearch.dispatchEvent("input");
+  assert.equal(getEl("historyList").children.length, 1);
+  assert.equal(getEl("historyList").children[0].children[0].children[0].textContent, "Erstes Video");
+
+  historySearch.value = "";
+  historySearch.dispatchEvent("input");
+  assert.equal(getEl("historyList").children.length, 2);
+
+  // Detail header displays ?v=<videoId> cleanly once alongside clickable channel slot
+  vm.runInContext('openBriefing("b-2")', ctx);
+  assert.equal(getEl("detailMeta").innerHTML, "");
+  const detailMetaText = getEl("detailMeta").children.map(c => c.textContent).join("");
+  assert.equal(detailMetaText.split("?v=dQw4w9WgXcQ").length - 1, 1);
+  assert.ok(detailMetaText.includes("YouTube-Link · Kanal hinzufügen · Erstellt:"));
+  assert.ok(getEl("detailMeta").children.some(c => c.dataset && c.dataset.editField === "channel"));
+  vm.runInContext("showHome()", ctx);
+
+  // 2. Own-tab running job (activeJob): #urlRunningHint shows for matching videoId, hides for other URL or after completion, never clears #ytUrl
+  const ytUrl = getEl("ytUrl");
+  const hint = getEl("urlRunningHint");
+  assert.equal(hint.hidden, true);
+
+  const runningUrl = "https://www.youtube.com/watch?v=abcdefghijk";
+  ytUrl.value = runningUrl;
+  const analysisPromise = vm.runInContext(`analyze(${JSON.stringify(runningUrl)}, "", false)`, ctx);
+  await new Promise(resolve => setTimeout(resolve, 25));
+
+  assert.equal(hint.hidden, false);
+  assert.equal(ytUrl.value, runningUrl);
+
+  // Different URL hides hint immediately without clearing value
+  ytUrl.value = "https://youtu.be/12345678901";
+  ytUrl.dispatchEvent("input");
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(hint.hidden, true);
+  assert.equal(ytUrl.value, "https://youtu.be/12345678901");
+
+  // Back to running URL -> visible again
+  ytUrl.value = runningUrl;
+  ytUrl.dispatchEvent("input");
+  assert.equal(hint.hidden, false);
+  assert.equal(ytUrl.value, runningUrl);
+
+  // Complete own-tab job -> hint hides, #ytUrl.value stays unchanged
+  releaseOpenAi();
+  await analysisPromise;
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(hint.hidden, true);
+  assert.equal(ytUrl.value, runningUrl);
+
+  // 3. Cross-tab running job via lmaa_job_* + held lock -> hint reacts live to input and storage.onChanged, no button lock
+  const otherTabUrl = "https://youtu.be/zyxwvutsrqp";
+  ytUrl.value = otherTabUrl;
+  ytUrl.dispatchEvent("input");
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(hint.hidden, true);
+
+  heldLocks.add("lmaa-analysis-other-tab-job");
+  await sandbox.chrome.storage.local.set({
+    lmaa_job_other_tab_job: {
+      id: "other-tab-job",
+      videoId: "zyxwvutsrqp",
+      url: otherTabUrl,
+      status: "running",
+      ts: Date.now()
+    }
+  });
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(hint.hidden, false);
+  assert.equal(ytUrl.value, otherTabUrl);
+  assert.equal(getEl("analyzeBtn").disabled, false);
+
+  // When other tab finishes (lock released + storage job removed), hint hides while #ytUrl.value stays intact
+  heldLocks.delete("lmaa-analysis-other-tab-job");
+  await sandbox.chrome.storage.local.remove("lmaa_job_other_tab_job");
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(hint.hidden, true);
+  assert.equal(ytUrl.value, otherTabUrl);
+
+  // 4. Orphaned recovery job in storage WITHOUT held lock must NOT trigger the running hint
+  await sandbox.chrome.storage.local.set({
+    lmaa_job_orphan_job: {
+      id: "orphan-job",
+      videoId: "zyxwvutsrqp",
+      url: otherTabUrl,
+      status: "running",
+      ts: Date.now()
+    }
+  });
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(hint.hidden, true);
+
+  // 5. Cancelling an own-tab job hides #urlRunningHint and keeps #ytUrl.value intact; change event also updates hint
+  const cancelUrl = "https://youtu.be/mnopqrstuvw";
+  ytUrl.value = cancelUrl;
+  ytUrl.dispatchEvent("change");
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(hint.hidden, true);
+
+  const cancelPromise = vm.runInContext(`analyze(${JSON.stringify(cancelUrl)}, "", false)`, ctx);
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(hint.hidden, false);
+  assert.equal(ytUrl.value, cancelUrl);
+
+  getEl("cancelAnalysisBtn").click();
+  releaseOpenAi();
+  await cancelPromise;
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(hint.hidden, true);
+  assert.equal(ytUrl.value, cancelUrl);
+});

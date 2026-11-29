@@ -87,6 +87,7 @@
   .duplicate-link:hover{border-color:var(--accent)}
 
   .status-log{font-size:13px;color:var(--muted);white-space:pre-wrap;background:rgba(128,128,128,0.1);padding:10px;border-radius:6px;min-height:60px;margin-top:10px;}
+  .url-running-hint{font-size:13px;color:var(--accent);margin:-8px 0 12px;line-height:1.4}
 
   #toastContainer{position:fixed;top:66px;right:16px;z-index:40;display:flex;flex-direction:column;gap:10px;max-width:min(360px, calc(100vw - 32px));width:100%;pointer-events:none}
   .toast-card{pointer-events:auto;background:#fff;color:var(--text);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:8px;padding:12px 14px;box-shadow:0 6px 20px rgba(0,0,0,.16);display:flex;align-items:flex-start;gap:10px;cursor:pointer}
@@ -117,6 +118,7 @@
     <h2>Neue Analyse</h2>
     <label for="ytUrl">YouTube-Link (Direkteingabe):</label>
     <input type="text" id="ytUrl" placeholder="https://youtube.com/watch?v=...">
+    <div id="urlRunningHint" class="url-running-hint" hidden role="status" aria-live="polite">Für diesen Link läuft bereits eine Analyse.</div>
     <p id="activeStyleLabel"></p>
     <button class="btn primary" id="analyzeBtn">Briefing erstellen</button>
     <button class="btn ghost" id="focusedBtn">Gezielte Frage</button>
@@ -134,7 +136,7 @@
 
   <div class="card">
     <h2>Historie</h2>
-    <label for="historySearch">Titel oder Kanal suchen</label>
+    <label for="historySearch">Titel, Kanal oder Video-ID suchen</label>
     <input id="historySearch" type="text">
     <div id="historyList">Keine Briefings vorhanden.</div>
   </div>
