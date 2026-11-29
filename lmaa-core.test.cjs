@@ -595,3 +595,551 @@ test("lmaa.js protects open briefing focus, renders safe top-right toasts and pr
   assert.equal(vm.runInContext("currentBriefing && currentBriefing.videoId", ctx), "zyxwvutsrqp");
   assert.equal(toastContainer.children.length, 0);
 });
+
+test("video metadata sanitizers enforce types, control-char stripping and max lengths", () => {
+  assert.equal(Core.sanitizeVideoTitle("  Hallo\r\n\tWelt\u0007  "), "Hallo Welt");
+  assert.equal(Core.sanitizeVideoTitle("A".repeat(350)).length, 300);
+  // Avoid splitting surrogate pair at boundary 300
+  const withEmojiAtBoundary = "A".repeat(299) + "😃Z";
+  assert.equal(Core.sanitizeVideoTitle(withEmojiAtBoundary), "A".repeat(299));
+  for (const invalid of [null, undefined, 42, {}, [], "", "   \n\t  "]) {
+    assert.equal(Core.sanitizeVideoTitle(invalid), "");
+  }
+
+  assert.equal(Core.sanitizeVideoChannel("  Kanal\u0000\nName  "), "Kanal Name");
+  assert.equal(Core.sanitizeVideoChannel("B".repeat(250)).length, 200);
+  const channelEmojiBoundary = "B".repeat(199) + "😃Z";
+  assert.equal(Core.sanitizeVideoChannel(channelEmojiBoundary), "B".repeat(199));
+  for (const invalid of [null, undefined, 42, {}, [], "", " \r\n "]) {
+    assert.equal(Core.sanitizeVideoChannel(invalid), "");
+  }
+});
+
+test("fallbackVideoTitle and isFallbackVideoTitle identify empty, legacy and fallback titles", () => {
+  const vid = "NmHhXoTckcM";
+  assert.equal(Core.fallbackVideoTitle(vid), "YouTube-Video (?v=NmHhXoTckcM)");
+  assert.throws(() => Core.fallbackVideoTitle("bad"), /INVALID_VIDEO_ID/);
+
+  assert.equal(Core.isFallbackVideoTitle("", vid), true);
+  assert.equal(Core.isFallbackVideoTitle("   \t\n ", vid), true);
+  assert.equal(Core.isFallbackVideoTitle(null, vid), true);
+  assert.equal(Core.isFallbackVideoTitle(undefined, vid), true);
+  assert.equal(Core.isFallbackVideoTitle("Unbekannt", vid), true);
+  assert.equal(Core.isFallbackVideoTitle("  Unbekannt  ", vid), true);
+  assert.equal(Core.isFallbackVideoTitle("YouTube-Video (?v=NmHhXoTckcM)", vid), true);
+  assert.equal(Core.isFallbackVideoTitle("Echter Videotitel", vid), false);
+  assert.equal(Core.isFallbackVideoTitle("Unbekanntes Phänomen", vid), false);
+});
+
+test("extractEmbeddedVideoMetadata is strictly isolated and never throws", () => {
+  assert.deepEqual(
+    Core.extractEmbeddedVideoMetadata({
+      videoDetails: { title: "  Innertube\nTitel  ", author: "  Kanal\tX  " }
+    }),
+    { title: "Innertube Titel", channel: "Kanal X" }
+  );
+  assert.deepEqual(
+    Core.extractEmbeddedVideoMetadata({ videoDetails: { title: "Nur Titel", author: 123 } }),
+    { title: "Nur Titel", channel: "" }
+  );
+  assert.deepEqual(
+    Core.extractEmbeddedVideoMetadata({ videoDetails: { title: "   ", author: "Nur Kanal" } }),
+    { title: "", channel: "Nur Kanal" }
+  );
+  assert.equal(Core.extractEmbeddedVideoMetadata({ videoDetails: { title: "", author: "" } }), null);
+  assert.equal(Core.extractEmbeddedVideoMetadata({}), null);
+  assert.equal(Core.extractEmbeddedVideoMetadata(null), null);
+  assert.equal(Core.extractEmbeddedVideoMetadata(undefined), null);
+  assert.equal(Core.extractEmbeddedVideoMetadata("not-an-object"), null);
+
+  const throwingObj = {};
+  Object.defineProperty(throwingObj, "videoDetails", {
+    get() { throw new Error("boom"); }
+  });
+  assert.equal(Core.extractEmbeddedVideoMetadata(throwingObj), null);
+});
+
+test("resolveVideoMetadata implements 3-stage resolution and overwrite protection", () => {
+  const vid = "NmHhXoTckcM";
+
+  // Stage 1: oEmbed wins; channel falls back through embedded -> existing -> ""
+  assert.deepEqual(
+    Core.resolveVideoMetadata({
+      videoId: vid,
+      oembed: { title: "oEmbed Titel", author_name: "oEmbed Kanal" },
+      embedded: { title: "Innertube Titel", channel: "Innertube Kanal" },
+      existing: { videoId: vid, title: "Alter Titel", channel: "Alter Kanal" }
+    }),
+    { title: "oEmbed Titel", channel: "oEmbed Kanal" }
+  );
+  assert.deepEqual(
+    Core.resolveVideoMetadata({
+      videoId: vid,
+      oembed: { title: "oEmbed Titel", channel: "" },
+      embedded: { title: "Innertube Titel", channel: "Innertube Kanal" },
+      existing: { videoId: vid, title: "Alter Titel", channel: "Alter Kanal" }
+    }),
+    { title: "oEmbed Titel", channel: "Innertube Kanal" }
+  );
+  assert.deepEqual(
+    Core.resolveVideoMetadata({
+      videoId: vid,
+      oembed: { title: "oEmbed Titel" },
+      embedded: null,
+      existing: { videoId: vid, title: "Alter Titel", channel: "Alter Kanal" }
+    }),
+    { title: "oEmbed Titel", channel: "Alter Kanal" }
+  );
+
+  // Stage 2: Innertube embedded fallback when oEmbed fails (e.g. 401 -> null)
+  assert.deepEqual(
+    Core.resolveVideoMetadata({
+      videoId: vid,
+      oembed: null,
+      embedded: { title: "Innertube Titel", channel: "Innertube Kanal" },
+      existing: { videoId: vid, title: "Alter Titel", channel: "Alter Kanal" }
+    }),
+    { title: "Innertube Titel", channel: "Innertube Kanal" }
+  );
+  assert.deepEqual(
+    Core.resolveVideoMetadata({
+      videoId: vid,
+      oembed: { title: "", author_name: "oEmbed Kanal" },
+      embedded: { title: "Innertube Titel", channel: "" },
+      existing: null
+    }),
+    { title: "Innertube Titel", channel: "oEmbed Kanal" }
+  );
+  assert.deepEqual(
+    Core.resolveVideoMetadata({
+      videoId: vid,
+      oembed: null,
+      embedded: { title: "Innertube Titel", channel: "" },
+      existing: { videoId: vid, title: "Alter Titel", channel: "Alter Kanal" }
+    }),
+    { title: "Innertube Titel", channel: "Alter Kanal" }
+  );
+
+  // Stage 3: Safety net when neither oEmbed nor embedded provides a title
+  assert.deepEqual(
+    Core.resolveVideoMetadata({ videoId: vid, oembed: null, embedded: null, existing: null }),
+    { title: "YouTube-Video (?v=NmHhXoTckcM)", channel: "" }
+  );
+  assert.deepEqual(
+    Core.resolveVideoMetadata({
+      videoId: vid,
+      oembed: null,
+      embedded: { title: "", channel: "Nur Kanal" },
+      existing: null
+    }),
+    { title: "YouTube-Video (?v=NmHhXoTckcM)", channel: "Nur Kanal" }
+  );
+
+  // Overwrite protection: preserve real existing title/channel against Stage 3 degradation
+  assert.deepEqual(
+    Core.resolveVideoMetadata({
+      videoId: vid,
+      oembed: null,
+      embedded: null,
+      existing: { videoId: vid, title: "Bekannter Titel", channel: "Bekannter Kanal" }
+    }),
+    { title: "Bekannter Titel", channel: "Bekannter Kanal" }
+  );
+  // Legacy "Unbekannt" or fallback title in existing must NOT block upgrade to clean Stage 3
+  assert.deepEqual(
+    Core.resolveVideoMetadata({
+      videoId: vid,
+      oembed: null,
+      embedded: null,
+      existing: { videoId: vid, title: "Unbekannt", channel: "Unbekannt" }
+    }),
+    { title: "YouTube-Video (?v=NmHhXoTckcM)", channel: "" }
+  );
+  // Existing metadata from a different videoId must be ignored
+  assert.deepEqual(
+    Core.resolveVideoMetadata({
+      videoId: vid,
+      oembed: null,
+      embedded: null,
+      existing: { videoId: "dQw4w9WgXcQ", title: "Fremdes Video", channel: "Fremder Kanal" }
+    }),
+    { title: "YouTube-Video (?v=NmHhXoTckcM)", channel: "" }
+  );
+});
+
+test("metadata formatting helpers omit empty channels cleanly", () => {
+  assert.equal(
+    Core.formatHistoryMeta({ channel: "Kanal A", styleName: "Standard", dateText: "29.11.2026" }),
+    "Kanal A · Standard · 29.11.2026"
+  );
+  assert.equal(
+    Core.formatHistoryMeta({ channel: "", styleName: "Standard", dateText: "29.11.2026" }),
+    "Standard · 29.11.2026"
+  );
+  assert.equal(
+    Core.formatHistoryMeta({ channel: "   ", styleName: "", dateText: "29.11.2026" }),
+    "29.11.2026"
+  );
+
+  assert.equal(
+    Core.formatDetailMeta({ channel: "Kanal A", dateText: "29.11.2026", styleName: "Standard", model: "gpt-5.6-sol" }),
+    "Kanal: Kanal A · Erstellt: 29.11.2026 · Stil: Standard · Modell: gpt-5.6-sol"
+  );
+  assert.equal(
+    Core.formatDetailMeta({ channel: "", dateText: "29.11.2026", styleName: "Standard" }),
+    "Erstellt: 29.11.2026 · Stil: Standard"
+  );
+  assert.equal(
+    Core.formatDetailMeta({ channel: "  ", dateText: "29.11.2026", styleName: "Standard", model: "" }),
+    "Erstellt: 29.11.2026 · Stil: Standard"
+  );
+
+  assert.equal(
+    Core.formatBriefingExportText({
+      videoId: "NmHhXoTckcM",
+      title: "Mein Video",
+      channel: "Mein Kanal",
+      markdown: "# Inhalt"
+    }),
+    "Titel: Mein Video\nKanal: Mein Kanal\nURL: https://www.youtube.com/watch?v=NmHhXoTckcM\n\n# Inhalt"
+  );
+  assert.equal(
+    Core.formatBriefingExportText({
+      videoId: "NmHhXoTckcM",
+      title: "Mein Video",
+      channel: "",
+      markdown: "# Inhalt"
+    }),
+    "Titel: Mein Video\nURL: https://www.youtube.com/watch?v=NmHhXoTckcM\n\n# Inhalt"
+  );
+  assert.equal(
+    Core.formatBriefingExportText({
+      videoId: "NmHhXoTckcM",
+      title: "   ",
+      channel: "   ",
+      markdown: "# Inhalt"
+    }),
+    "Titel: YouTube-Video (?v=NmHhXoTckcM)\nURL: https://www.youtube.com/watch?v=NmHhXoTckcM\n\n# Inhalt"
+  );
+});
+
+test("lmaa.js handles oEmbed 401 with Innertube fallback, overwrite protection and empty-channel rendering", async () => {
+  const vm = require("node:vm");
+  const Data = require("./lmaa-data.js");
+
+  class FakeElement {
+    constructor(tagName = "div", id = "") {
+      this.tagName = tagName.toUpperCase();
+      this.id = id;
+      this.value = "";
+      this.textContent = "";
+      this.innerHTML = "";
+      this.hidden = false;
+      this.disabled = false;
+      this.style = {};
+      this.dataset = {};
+      this.attributes = {};
+      this.children = [];
+      this.parentNode = null;
+      this._listeners = new Map();
+      this._classes = new Set();
+      this.classList = {
+        add: (...names) => names.forEach(n => this._classes.add(n)),
+        remove: (...names) => names.forEach(n => this._classes.delete(n)),
+        contains: name => this._classes.has(name)
+      };
+    }
+    set className(value) {
+      this._classes = new Set(String(value || "").split(/\s+/).filter(Boolean));
+    }
+    get className() {
+      return Array.from(this._classes).join(" ");
+    }
+    setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) { return this.attributes[name] ?? null; }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    dispatchEvent(type, extra = {}) {
+      let stopped = false;
+      const event = {
+        type,
+        target: this,
+        preventDefault() {},
+        stopPropagation() { stopped = true; },
+        ...extra
+      };
+      let node = this;
+      while (node) {
+        for (const fn of node._listeners.get(type) || []) fn(event);
+        if (stopped) break;
+        node = node.parentNode;
+      }
+    }
+    append(...nodes) {
+      for (const child of nodes) {
+        child.parentNode = this;
+        this.children.push(child);
+      }
+    }
+    replaceChildren(...nodes) {
+      this.children.forEach(c => { c.parentNode = null; });
+      this.children = [];
+      this.append(...nodes);
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+    querySelectorAll() { return []; }
+    focus() {}
+    click() { this.dispatchEvent("click"); }
+  }
+
+  class FakeDOMParser {
+    parseFromString(xml) {
+      const texts = [];
+      const regex = /<text\s+start="([^"]+)"[^>]*>([^<]*)<\/text>/g;
+      let match;
+      while ((match = regex.exec(xml)) !== null) {
+        const start = match[1];
+        const content = match[2];
+        texts.push({
+          getAttribute: name => name === "start" ? start : null,
+          textContent: content
+        });
+      }
+      return {
+        getElementsByTagName: tag => tag === "text" ? texts : []
+      };
+    }
+  }
+
+  const elements = new Map();
+  const getEl = id => {
+    if (!elements.has(id)) elements.set(id, new FakeElement("div", id));
+    return elements.get(id);
+  };
+  for (const id of [
+    "view-home", "view-detail", "ytUrl", "activeStyleLabel", "analyzeBtn", "focusedBtn",
+    "cancelAnalysisBtn", "focusPanel", "focusInput", "focusSubmit", "focusCancel",
+    "recoveryActions", "statusLog", "historySearch", "historyList", "backBtn",
+    "detailTitle", "detailMeta", "detailContent", "copyBtn", "shareBtn", "regenerateBtn",
+    "deleteBtn", "chatMessages", "chatForm", "chatInput", "chatSend", "chatRetry",
+    "chatStatus", "manageBtn", "manageOverlay", "manageClose", "cfgOpenai",
+    "deleteOpenaiKey", "cfgModel", "cfgStyleSelect", "btnNewStyle", "btnDeleteStyle",
+    "cfgStyleName", "cfgStyleLanguage", "cfgStylePrompt", "cfgRapidapiMode",
+    "cfgRapidapiKey", "deleteRapidapiKey", "rapidapiUsage", "cfgRapidapiEndpoint",
+    "cfgRapidapiMethod", "cfgRapidapiHeaders", "cfgRapidapiBody", "cfgRapidapiTimeout",
+    "cfgRapidapiLimit", "cfgRapidapiCodes", "cfgCurl", "importCurl", "rapidapiDefaults",
+    "cfgSave", "exportHistory", "importHistory", "transferStatus", "wipeBtn",
+    "duplicateOverlay", "duplicateOpenLink", "duplicateCancelBtn", "duplicateNewBtn",
+    "toastContainer"
+  ]) getEl(id);
+  getEl("focusPanel").hidden = true;
+  getEl("cancelAnalysisBtn").hidden = true;
+  getEl("manageOverlay").className = "overlay";
+  getEl("duplicateOverlay").className = "overlay";
+  getEl("view-detail").style.display = "none";
+
+  const storage = {
+    lmaa_settings: {
+      openaiKey: "synthetic-key",
+      model: "gpt-5.6-sol",
+      activeStyleId: "std",
+      styles: [{ id: "std", name: "Standard", prompt: "Standard", isBuiltIn: true }],
+      rapidapiMode: "off",
+      rapidapiKey: "synthetic-rapid",
+      rapidapiEndpoint: Core.DEFAULT_RAPIDAPI_ENDPOINT,
+      rapidapiMethod: "GET",
+      rapidapiHeaders:
+        "X-RapidAPI-Host: youtube-transcripts.p.rapidapi.com\n" +
+        "X-RapidAPI-Key: {{rapidapi_key}}\nAccept: application/json",
+      rapidapiBody: "",
+      rapidapiTimeoutMs: 30000,
+      rapidapiMaxBytes: 2000000,
+      rapidapiSuccessCodes: [200],
+      rapidapiUsage: { month: "2026-11", attempts: 0, successes: 0 }
+    },
+    lmaa_briefings: []
+  };
+  let copiedText = "";
+  let uuidCounter = 0;
+
+  const sandbox = {
+    LmaaCore: Core,
+    LmaaData: Data,
+    DOMParser: FakeDOMParser,
+    console,
+    setTimeout,
+    clearTimeout,
+    URL,
+    Blob,
+    TextDecoder,
+    AbortSignal,
+    structuredClone,
+    crypto: { randomUUID: () => "meta-uuid-" + (++uuidCounter) },
+    alert: () => {},
+    confirm: () => true,
+    location: { href: "chrome-extension://test/lmaa.html", reload() {} },
+    history: { pushState() {}, replaceState() {}, back() {} },
+    addEventListener() {},
+    getComputedStyle: el => ({ display: el.classList.contains("on") ? "flex" : "none" }),
+    document: {
+      getElementById: getEl,
+      createElement: tag => new FakeElement(tag),
+      querySelectorAll: selector => selector === ".overlay"
+        ? [getEl("manageOverlay"), getEl("duplicateOverlay")]
+        : []
+    },
+    navigator: {
+      locks: {
+        request: async (_name, fn) => fn(),
+        query: async () => ({ held: [] })
+      },
+      clipboard: {
+        readText: async () => "",
+        writeText: async text => { copiedText = text; }
+      }
+    },
+    chrome: {
+      storage: {
+        local: {
+          get: async keys => {
+            if (keys === null || keys === undefined) return structuredClone(storage);
+            const list = Array.isArray(keys) ? keys : [keys];
+            const out = {};
+            for (const key of list) if (key in storage) out[key] = structuredClone(storage[key]);
+            return out;
+          },
+          set: async obj => {
+            for (const [k, v] of Object.entries(obj)) storage[k] = structuredClone(v);
+          },
+          remove: async key => { delete storage[key]; },
+          clear: cb => { cb && cb(); }
+        },
+        onChanged: { addListener: () => {} }
+      }
+    },
+    fetch: async url => {
+      const s = String(url);
+      if (s.includes("/oembed")) {
+        return {
+          ok: false,
+          status: 401,
+          json: async () => ({ error: "Unauthorized" })
+        };
+      }
+      if (s.includes("youtube.com/watch?v=")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => '<script>ytcfg.set({"INNERTUBE_API_KEY":"synthetic_key_401"});</script>'
+        };
+      }
+      if (s.includes("/youtubei/v1/player")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            playabilityStatus: { status: "OK" },
+            videoDetails: {
+              title: "Innertube\n\t<b>Titel</b>",
+              author: "Innertube Kanal"
+            },
+            captions: {
+              playerCaptionsTracklistRenderer: {
+                captionTracks: [
+                  { languageCode: "de", baseUrl: "https://www.youtube.com/api/timedtext?v=NmHhXoTckcM&lang=de" }
+                ]
+              }
+            }
+          })
+        };
+      }
+      if (s.includes("/api/timedtext")) {
+        const xml = Buffer.from('<transcript><text start="1.2">Hallo Welt</text></transcript>', "utf8");
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => xml.buffer.slice(xml.byteOffset, xml.byteOffset + xml.byteLength)
+        };
+      }
+      if (s.includes("rapidapi.com")) {
+        const bytes = Buffer.from('{"transcript":"[00:00:01] Rapid Text"}', "utf8");
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+        };
+      }
+      if (s.includes("api.openai.com/v1/responses")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            output: [{ type: "message", content: [{ type: "output_text", text: "# Synthetisches Briefing" }] }]
+          })
+        };
+      }
+      throw new Error("Unexpected fetch: " + s);
+    }
+  };
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(__dirname + "/lmaa.js", "utf8"), ctx, { filename: "lmaa.js" });
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  // 1. oEmbed 401 -> Innertube playerResponse fallback supplies sanitized title & channel
+  await vm.runInContext('analyze("https://youtu.be/NmHhXoTckcM", "", false)', ctx);
+  assert.equal(storage.lmaa_briefings.length, 1);
+  const innertubeBriefing = storage.lmaa_briefings[0];
+  assert.equal(innertubeBriefing.title, "Innertube <b>Titel</b>");
+  assert.equal(innertubeBriefing.channel, "Innertube Kanal");
+  assert.equal("embeddedMetadata" in innertubeBriefing.transcript, false);
+  // Detail title/meta must never inject untrusted metadata via innerHTML
+  assert.equal(getEl("detailTitle").textContent, "Innertube <b>Titel</b>");
+  assert.equal(getEl("detailTitle").innerHTML, "");
+  assert.equal(getEl("detailMeta").innerHTML, "");
+  assert.ok(getEl("detailMeta").children.map(c => c.textContent).join("").includes("Kanal: Innertube Kanal"));
+
+  // 2. oEmbed 401 + RapidAPI (no embeddedMetadata) -> fallback title & channel: ""
+  vm.runInContext('showHome(); SET.rapidapiMode = "primary";', ctx);
+  await vm.runInContext('analyze("https://youtu.be/abcdefghijk", "", false)', ctx);
+  const emptyChannelBriefing = storage.lmaa_briefings.find(b => b.videoId === "abcdefghijk");
+  assert.equal(emptyChannelBriefing.title, "YouTube-Video (?v=abcdefghijk)");
+  assert.equal(emptyChannelBriefing.channel, "");
+  assert.doesNotThrow(() => Data.exportArchive(storage.lmaa_briefings, storage.lmaa_settings.styles));
+
+  // History card must not start with " · " and must use textContent (no innerHTML)
+  assert.equal(getEl("historyList").innerHTML, "");
+  const historyItems = getEl("historyList").children;
+  const emptyCard = historyItems.find(item => item.children[0].children[0].textContent === "YouTube-Video (?v=abcdefghijk)");
+  assert.ok(emptyCard);
+  const historyMetaText = emptyCard.children[0].children[1].textContent;
+  assert.equal(historyMetaText.startsWith(" · "), false);
+  assert.equal(historyMetaText.includes(" ·  · "), false);
+
+  // Detail meta must omit "Kanal:" completely when channel === ""
+  const detailMetaText = getEl("detailMeta").children.map(c => c.textContent).join("");
+  assert.equal(detailMetaText.includes("Kanal:"), false);
+  assert.equal(detailMetaText.includes("Kanal:  ·"), false);
+  assert.ok(detailMetaText.includes("Erstellt:"));
+
+  // Copy text must omit "Kanal:" line completely
+  getEl("copyBtn").click();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(copiedText.includes("Kanal:"), false);
+  assert.match(copiedText, /^Titel: YouTube-Video \(\?v=abcdefghijk\)\nURL: https:\/\/www\.youtube\.com\/watch\?v=abcdefghijk\n\n# Synthetisches Briefing$/);
+
+  // 3. Re-analyzing NmHhXoTckcM under oEmbed 401 + RapidAPI preserves existing real title & channel
+  vm.runInContext("showHome()", ctx);
+  await vm.runInContext('analyze("https://youtu.be/NmHhXoTckcM", "", false)', ctx);
+  const protectedBriefing = storage.lmaa_briefings.filter(b => b.videoId === "NmHhXoTckcM").at(-1);
+  assert.equal(protectedBriefing.title, "Innertube <b>Titel</b>");
+  assert.equal(protectedBriefing.channel, "Innertube Kanal");
+});

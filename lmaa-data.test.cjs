@@ -12,6 +12,21 @@ test('archive roundtrip includes source and chat but never settings or keys', ()
   assert.ok(!text.includes('synthetic-secret'));
   assert.deepEqual(data.validateArchive(text).briefings, [data.portableBriefing(b)]);
 });
+test('archive export and merge roundtrip preserve empty channel and fallback title', () => {
+  const b = fixture();
+  b.title = core.fallbackVideoTitle(b.videoId);
+  b.channel = '';
+  const text = data.exportArchive([b], []);
+  const parsed = data.validateArchive(text);
+  assert.equal(parsed.briefings[0].title, 'YouTube-Video (?v=abcdefghijk)');
+  assert.equal(parsed.briefings[0].channel, '');
+  const merged = data.mergeArchive([], parsed);
+  assert.equal(merged.addedBriefings, 1);
+  assert.equal(merged.briefings[0].channel, '');
+  const broken = fixture();
+  broken.channel = undefined;
+  assert.throws(() => data.exportArchive([broken], []), /ARCHIVE_FIELD_INVALID/);
+});
 test('repeat import is idempotent and merges divergent chat histories', () => {
   const b = fixture(), incoming = structuredClone(b);
   incoming.messages.push({id:'message-2',role:'assistant',content:'Darum.',ts:3});

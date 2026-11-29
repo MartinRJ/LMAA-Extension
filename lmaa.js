@@ -257,24 +257,71 @@ function renderMath(container) {
 
 /* ───── UI Logic ───── */
 
+function displayBriefingTitle(briefing) {
+  const sanitized = CORE.sanitizeVideoTitle(briefing && briefing.title);
+  if (sanitized) return sanitized;
+  try {
+    return CORE.fallbackVideoTitle(briefing && briefing.videoId);
+  } catch (_) {
+    return "Unbekannt";
+  }
+}
+
 function renderHistory() {
   const list = getBriefingsSorted();
   const term = $("historySearch").value.trim().toLowerCase();
   const el = $("historyList");
-  if (!list.length) { el.innerHTML = "Keine Briefings vorhanden."; return; }
+  if (!list.length) {
+    el.replaceChildren();
+    el.textContent = "Keine Briefings vorhanden.";
+    return;
+  }
   const visible = list.filter(b => [b.title, b.channel].some(value => (value || "").toLowerCase().includes(term)));
-  el.innerHTML = visible.map(b => '\
-    <div class="history-item">\
-      <div class="history-info">\
-        <div class="history-title">' + escapeHtml(b.title) + '</div>\
-        <div class="history-meta">' + new Date(b.ts).toLocaleString() + ' · ' + escapeHtml(b.channel) + '</div>\
-      </div>\
-      <div class="history-actions">\
-        <button class="btn ghost" data-action="open" data-id="' + b.id + '">Öffnen</button>\
-        <button class="btn danger" data-action="delete" data-id="' + b.id + '" title="Löschen">✕</button>\
-      </div>\
-    </div>\
-  ').join("");
+  const items = visible.map(b => {
+    const item = document.createElement("div");
+    item.className = "history-item";
+
+    const info = document.createElement("div");
+    info.className = "history-info";
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "history-title";
+    titleEl.textContent = displayBriefingTitle(b);
+
+    const metaEl = document.createElement("div");
+    metaEl.className = "history-meta";
+    metaEl.textContent = CORE.formatHistoryMeta({
+      channel: b.channel,
+      styleName: b.styleName || "",
+      dateText: new Date(b.ts).toLocaleString()
+    });
+
+    info.append(titleEl, metaEl);
+
+    const actions = document.createElement("div");
+    actions.className = "history-actions";
+
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "btn ghost";
+    openBtn.dataset.action = "open";
+    openBtn.dataset.id = b.id;
+    openBtn.textContent = "Öffnen";
+
+    const deleteBtn = document.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.className = "btn danger";
+    deleteBtn.dataset.action = "delete";
+    deleteBtn.dataset.id = b.id;
+    deleteBtn.title = "Löschen";
+    deleteBtn.textContent = "✕";
+
+    actions.append(openBtn, deleteBtn);
+    item.append(info, actions);
+    return item;
+  });
+  el.textContent = "";
+  el.replaceChildren(...items);
 }
 
 $("historySearch").addEventListener("input", renderHistory);
@@ -288,7 +335,7 @@ $("historyList").addEventListener("click", async (e) => {
   if (action === "open") {
     openBriefing(id);
   } else if (action === "delete") {
-    const title = BRIEFINGS.find(b => b.id === id)?.title || "Unbekannt";
+    const title = displayBriefingTitle(BRIEFINGS.find(b => b.id === id));
     if (confirm('Briefing "' + title + '" wirklich löschen?')) {
       await deleteBriefing(id);
       renderHistory();
@@ -365,7 +412,7 @@ function showBriefingReadyToast(briefing) {
 
   const title = document.createElement("div");
   title.className = "toast-title";
-  title.textContent = briefing.title || "Unbekannt";
+  title.textContent = displayBriefingTitle(briefing);
 
   const actions = document.createElement("div");
   actions.className = "toast-actions";
@@ -406,7 +453,7 @@ function closeDuplicateDialog(decision) {
 
 function chooseExistingOrNew(existing) {
   $("duplicateOpenLink").textContent =
-    existing.title + " · " + new Date(existing.ts).toLocaleString();
+    displayBriefingTitle(existing) + " · " + new Date(existing.ts).toLocaleString();
   $("duplicateOverlay").classList.add("on");
   return new Promise(resolve => { duplicateResolver = resolve; });
 }
@@ -430,8 +477,26 @@ function openBriefing(id, options = {}) {
   dismissBriefingToast(b.id);
   $("view-home").style.display = "none";
   $("view-detail").style.display = "block";
-  $("detailTitle").textContent = b.title;
-  $("detailMeta").innerHTML = '<a href="https://www.youtube.com/watch?v=' + b.videoId + '" target="_blank" rel="noopener noreferrer">YouTube-Link</a> · Kanal: ' + escapeHtml(b.channel) + ' · Erstellt: ' + new Date(b.ts).toLocaleString() + ' · Stil: ' + escapeHtml(b.styleName || "Unbekannt");
+  $("detailTitle").textContent = displayBriefingTitle(b);
+  const detailMeta = $("detailMeta");
+  const link = document.createElement("a");
+  link.href = CORE.canonicalUrl(b.videoId);
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.textContent = "YouTube-Link";
+  const metaSummary = CORE.formatDetailMeta({
+    channel: b.channel,
+    dateText: new Date(b.ts).toLocaleString(),
+    styleName: b.styleName || "Unbekannt"
+  });
+  const metaNodes = [link];
+  if (metaSummary) {
+    const metaSpan = document.createElement("span");
+    metaSpan.textContent = " · " + metaSummary;
+    metaNodes.push(metaSpan);
+  }
+  detailMeta.textContent = "";
+  detailMeta.replaceChildren(...metaNodes);
   $("detailContent").innerHTML = renderMarkdown(b.markdown, b.videoId);
   renderMath($("detailContent"));
   if (!sameBriefing) {
@@ -461,7 +526,7 @@ addEventListener("popstate", event => {
   }
 });
 
-const buildShareText = b => "Titel: " + b.title + "\nKanal: " + b.channel + "\nURL: " + CORE.canonicalUrl(b.videoId) + "\n\n" + b.markdown;
+const buildShareText = b => CORE.formatBriefingExportText(b);
 
 $("copyBtn").addEventListener("click", () => {
   if (!currentBriefing) return;
@@ -630,6 +695,13 @@ async function fetchTranscriptNative(videoId) {
     throw providerError("YOUTUBE_VIDEO_UNPLAYABLE", "Video nicht abspielbar: " + reason);
   }
 
+  let embeddedMetadata = null;
+  try {
+    embeddedMetadata = CORE.extractEmbeddedVideoMetadata(playerResponse);
+  } catch (_) {
+    embeddedMetadata = null;
+  }
+
   const tracks = playerResponse?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
   let track;
   try {
@@ -671,7 +743,43 @@ async function fetchTranscriptNative(videoId) {
   if (!content) {
     throw providerError("YOUTUBE_EMPTY_TRANSCRIPT", "YouTube lieferte keine Caption-Segmente");
   }
-  return { content, label: "TRANSKRIPT" };
+  return { content, label: "TRANSKRIPT", embeddedMetadata };
+}
+
+async function fetchOEmbed(videoId) {
+  try {
+    const response = await fetch(
+      "https://www.youtube.com/oembed?url=" + encodeURIComponent(CORE.canonicalUrl(videoId)) + "&format=json"
+    );
+    if (!response.ok) return null;
+    const data = await response.json();
+    if (!data || typeof data !== "object") return null;
+    const title = CORE.sanitizeVideoTitle(data.title);
+    const channel = CORE.sanitizeVideoChannel(data.author_name);
+    if (!title && !channel) return null;
+    return { title, channel };
+  } catch (_) {
+    return null;
+  }
+}
+
+function findExistingVideoMetadata(briefings, videoId) {
+  const matches = (Array.isArray(briefings) ? briefings : [])
+    .filter(item => item && item.videoId === videoId)
+    .sort((left, right) => Number(right.ts || 0) - Number(left.ts || 0));
+  let title = "";
+  let channel = "";
+  for (const item of matches) {
+    if (!title && !CORE.isFallbackVideoTitle(item.title, videoId)) {
+      title = CORE.sanitizeVideoTitle(item.title);
+    }
+    if (!channel) {
+      const candidate = CORE.sanitizeVideoChannel(item.channel);
+      if (candidate && candidate !== "Unbekannt") channel = candidate;
+    }
+    if (title && channel) break;
+  }
+  return title || channel ? { videoId, title, channel } : null;
 }
 
 // 2. RapidAPI Fetch
@@ -734,11 +842,7 @@ async function runAnalysis(url, question, checkDuplicate, recovered) {
     await chrome.storage.local.set({ ["lmaa_job_" + job.id]: { id: job.id, url, question, style: job.style, ts: Date.now() } });
     // 1. YouTube oEmbed
     log("Lade Video-Metadaten...");
-    let title = "Unbekannt", channel = "Unbekannt";
-    try {
-      const oembed = await fetch("https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=" + vid + "&format=json").then(r => r.json());
-      title = oembed.title; channel = oembed.author_name;
-    } catch (e) { log("Warnung: oEmbed fehlgeschlagen, nutze Fallback-Titel."); }
+    const oembed = await fetchOEmbed(vid);
 
     // 2. Transcript
     let transcript = null;
@@ -767,6 +871,22 @@ async function runAnalysis(url, question, checkDuplicate, recovered) {
 
     if (!transcript || !transcript.content || transcript.content.trim().length === 0) {
       throw new Error("Erhaltenes Transkript ist leer.");
+    }
+
+    const resolvedMeta = CORE.resolveVideoMetadata({
+      videoId: vid,
+      oembed,
+      embedded: transcript.embeddedMetadata || null,
+      existing: findExistingVideoMetadata(BRIEFINGS, vid)
+    });
+    const title = resolvedMeta.title;
+    const channel = resolvedMeta.channel;
+    if (!oembed || !oembed.title) {
+      if (transcript.embeddedMetadata && transcript.embeddedMetadata.title) {
+        log("Hinweis: oEmbed fehlgeschlagen, nutze eingebettete YouTube-Metadaten.");
+      } else {
+        log("Warnung: oEmbed fehlgeschlagen, nutze Fallback-Titel.");
+      }
     }
 
     if (job.paused) await new Promise(resolve => { job.resume = resolve; });
@@ -811,7 +931,14 @@ async function runAnalysis(url, question, checkDuplicate, recovered) {
     if (job.cancelled) return;
     const b = { id: job.id, videoId: vid, title, channel, markdown, ts: Date.now(),
       styleName: activeStyle.name, styleInstructions: instructions, styleOutputLanguage: activeStyle.outputLanguage || "Deutsch",
-      model: CORE.EXACT_MODEL, transcript: { ...transcript, language: transcript.language || "", provider: transcript.provider || (transcript.label === "RAPIDAPI_RAW_RESPONSE" ? "rapidapi" : "primary") }, messages: [] };
+      model: CORE.EXACT_MODEL,
+      transcript: {
+        content: transcript.content,
+        label: transcript.label,
+        language: transcript.language || "",
+        provider: transcript.provider || (transcript.label === "RAPIDAPI_RAW_RESPONSE" ? "rapidapi" : "primary")
+      },
+      messages: [] };
     await saveBriefing(b);
     completed = true;
 
@@ -915,7 +1042,7 @@ function downloadFile(text, name, type) {
 $("shareBtn").addEventListener("click", async () => {
   if (!currentBriefing) return;
   const text = buildShareText(currentBriefing);
-  if (navigator.share) { try { await navigator.share({ title: currentBriefing.title, text }); } catch (_) {} }
+  if (navigator.share) { try { await navigator.share({ title: displayBriefingTitle(currentBriefing), text }); } catch (_) {} }
   else downloadFile(text, "lmaa-briefing.txt", "text/plain");
 });
 for (const [button, key, field] of [["deleteOpenaiKey", "openaiKey", "cfgOpenai"], ["deleteRapidapiKey", "rapidapiKey", "cfgRapidapiKey"]]) {

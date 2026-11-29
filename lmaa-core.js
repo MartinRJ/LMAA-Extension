@@ -584,6 +584,137 @@
     drafts.delete(briefingId);
   }
 
+  const MAX_VIDEO_TITLE_LENGTH = 300;
+  const MAX_VIDEO_CHANNEL_LENGTH = 200;
+
+  function sanitizeMetadataText(raw, maxLength) {
+    if (typeof raw !== "string") return "";
+    let cleaned = raw
+      .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!cleaned) return "";
+    if (cleaned.length > maxLength) {
+      cleaned = cleaned.slice(0, maxLength);
+      if (/[\uD800-\uDBFF]$/.test(cleaned)) cleaned = cleaned.slice(0, -1);
+      cleaned = cleaned.trim();
+    }
+    return cleaned;
+  }
+
+  function sanitizeVideoTitle(raw) {
+    return sanitizeMetadataText(raw, MAX_VIDEO_TITLE_LENGTH);
+  }
+
+  function sanitizeVideoChannel(raw) {
+    return sanitizeMetadataText(raw, MAX_VIDEO_CHANNEL_LENGTH);
+  }
+
+  function fallbackVideoTitle(videoId) {
+    requireVideoId(videoId);
+    return "YouTube-Video (?v=" + videoId + ")";
+  }
+
+  function isFallbackVideoTitle(title, videoId) {
+    const cleaned = sanitizeVideoTitle(title);
+    if (!cleaned || cleaned === "Unbekannt") return true;
+    if (/^[A-Za-z0-9_-]{11}$/.test(videoId || "") && cleaned === fallbackVideoTitle(videoId)) {
+      return true;
+    }
+    return false;
+  }
+
+  function extractEmbeddedVideoMetadata(playerResponse) {
+    try {
+      if (!playerResponse || typeof playerResponse !== "object") return null;
+      const details = playerResponse.videoDetails;
+      if (!details || typeof details !== "object") return null;
+      const title = sanitizeVideoTitle(details.title);
+      const channel = sanitizeVideoChannel(details.author);
+      if (!title && !channel) return null;
+      return { title, channel };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function resolveVideoMetadata(input) {
+    const params = input && typeof input === "object" ? input : {};
+    const videoId = params.videoId;
+    requireVideoId(videoId);
+
+    const oembed = params.oembed && typeof params.oembed === "object" ? params.oembed : null;
+    const embedded = params.embedded && typeof params.embedded === "object" ? params.embedded : null;
+    const rawExisting = params.existing && typeof params.existing === "object" ? params.existing : null;
+    const existing = rawExisting && (!rawExisting.videoId || rawExisting.videoId === videoId) ? rawExisting : null;
+
+    const oembedTitle = sanitizeVideoTitle(oembed && oembed.title);
+    const oembedChannel = sanitizeVideoChannel(oembed && oembed.channel) ||
+      sanitizeVideoChannel(oembed && oembed.author_name);
+
+    const embeddedTitle = sanitizeVideoTitle(embedded && embedded.title);
+    const embeddedChannel = sanitizeVideoChannel(embedded && embedded.channel) ||
+      sanitizeVideoChannel(embedded && embedded.author);
+
+    const existingTitleCandidate = sanitizeVideoTitle(existing && existing.title);
+    const existingTitle = !isFallbackVideoTitle(existingTitleCandidate, videoId) ? existingTitleCandidate : "";
+    const existingChannelCandidate = sanitizeVideoChannel(existing && existing.channel);
+    const existingChannel = existingChannelCandidate && existingChannelCandidate !== "Unbekannt"
+      ? existingChannelCandidate
+      : "";
+
+    if (oembedTitle) {
+      return {
+        title: oembedTitle,
+        channel: oembedChannel || embeddedChannel || existingChannel || ""
+      };
+    }
+    if (embeddedTitle) {
+      return {
+        title: embeddedTitle,
+        channel: embeddedChannel || oembedChannel || existingChannel || ""
+      };
+    }
+    return {
+      title: existingTitle || fallbackVideoTitle(videoId),
+      channel: oembedChannel || embeddedChannel || existingChannel || ""
+    };
+  }
+
+  function formatHistoryMeta(meta) {
+    const m = meta && typeof meta === "object" ? meta : {};
+    const channel = sanitizeVideoChannel(m.channel);
+    const styleName = typeof m.styleName === "string" ? m.styleName.trim() : "";
+    const dateText = typeof m.dateText === "string" ? m.dateText.trim() : "";
+    return [channel, styleName, dateText].filter(Boolean).join(" · ");
+  }
+
+  function formatDetailMeta(meta) {
+    const m = meta && typeof meta === "object" ? meta : {};
+    const channel = sanitizeVideoChannel(m.channel);
+    const dateText = typeof m.dateText === "string" ? m.dateText.trim() : "";
+    const styleName = typeof m.styleName === "string" ? m.styleName.trim() : "";
+    const model = typeof m.model === "string" ? m.model.trim() : "";
+    const parts = [];
+    if (channel) parts.push("Kanal: " + channel);
+    if (dateText) parts.push("Erstellt: " + dateText);
+    if (styleName) parts.push("Stil: " + styleName);
+    if (model) parts.push("Modell: " + model);
+    return parts.join(" · ");
+  }
+
+  function formatBriefingExportText(briefing) {
+    if (!briefing || typeof briefing !== "object") throw new Error("BRIEFING_INVALID");
+    const url = canonicalUrl(briefing.videoId);
+    const title = sanitizeVideoTitle(briefing.title) || fallbackVideoTitle(briefing.videoId);
+    const channel = sanitizeVideoChannel(briefing.channel);
+    const markdown = typeof briefing.markdown === "string" ? briefing.markdown : "";
+    const lines = ["Titel: " + title];
+    if (channel) lines.push("Kanal: " + channel);
+    lines.push("URL: " + url);
+    return lines.join("\n") + "\n\n" + markdown;
+  }
+
   return Object.freeze({
     EXACT_MODEL,
     DEFAULT_RAPIDAPI_ENDPOINT,
@@ -606,6 +737,15 @@
     saveChatDraft,
     getChatDraft,
     clearChatDraft,
+    sanitizeVideoTitle,
+    sanitizeVideoChannel,
+    fallbackVideoTitle,
+    isFallbackVideoTitle,
+    extractEmbeddedVideoMetadata,
+    resolveVideoMetadata,
+    formatHistoryMeta,
+    formatDetailMeta,
+    formatBriefingExportText,
     finalInstructions,
     buildBriefingInput,
     buildOpenAiRequest,
