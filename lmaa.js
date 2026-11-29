@@ -345,6 +345,8 @@ $("historyList").addEventListener("click", async (e) => {
 
 let currentBriefing = null;
 let duplicateResolver = null;
+let editingMetaState = null;
+let savingMetadataEdit = false;
 const chatDrafts = new Map();
 
 function persistCurrentChatDraft() {
@@ -381,6 +383,20 @@ function pruneRemovedBriefings(briefings) {
     for (const el of Array.from(container.children)) {
       const id = el.dataset.briefingId;
       if (id && !validIds.has(id)) el.remove();
+    }
+  }
+}
+
+function syncToastTitles(briefings) {
+  const container = $("toastContainer");
+  if (!container) return;
+  const byId = new Map((Array.isArray(briefings) ? briefings : []).map(b => [b.id, b]));
+  for (const card of Array.from(container.children)) {
+    const b = byId.get(card.dataset.briefingId);
+    if (!b) continue;
+    const titleEl = card.children[0] && card.children[0].children[1];
+    if (titleEl && titleEl.classList.contains("toast-title")) {
+      titleEl.textContent = displayBriefingTitle(b);
     }
   }
 }
@@ -465,6 +481,178 @@ $("duplicateOpenLink").addEventListener("click", event => {
 $("duplicateNewBtn").addEventListener("click", () => closeDuplicateDialog("new"));
 $("duplicateCancelBtn").addEventListener("click", () => closeDuplicateDialog("cancel"));
 
+function bindEditableMetaAction(el, field) {
+  el.addEventListener("click", () => openEditMetaModal(field));
+  el.addEventListener("keydown", event => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      openEditMetaModal(field);
+    }
+  });
+}
+
+function renderDetailHeader(b) {
+  if (!b) return;
+  const titleEl = $("detailTitle");
+  titleEl.textContent = displayBriefingTitle(b);
+  titleEl.setAttribute("role", "button");
+  titleEl.setAttribute("tabindex", "0");
+  titleEl.setAttribute("title", "Titel bearbeiten");
+  titleEl.title = "Titel bearbeiten";
+
+  const detailMeta = $("detailMeta");
+  const link = document.createElement("a");
+  link.href = CORE.canonicalUrl(b.videoId);
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.textContent = "YouTube-Link";
+
+  const sepBeforeChannel = document.createElement("span");
+  sepBeforeChannel.textContent = " · ";
+
+  const channel = CORE.sanitizeVideoChannel(b.channel);
+  const channelEl = document.createElement("span");
+  channelEl.dataset.editField = "channel";
+  channelEl.setAttribute("role", "button");
+  channelEl.setAttribute("tabindex", "0");
+  if (channel) {
+    channelEl.className = "editable-meta";
+    channelEl.textContent = "Kanal: " + channel;
+    channelEl.setAttribute("title", "Kanal bearbeiten");
+    channelEl.title = "Kanal bearbeiten";
+  } else {
+    channelEl.className = "editable-meta is-placeholder";
+    channelEl.textContent = "Kanal hinzufügen";
+    channelEl.setAttribute("title", "Kanal hinzufügen");
+    channelEl.title = "Kanal hinzufügen";
+  }
+  bindEditableMetaAction(channelEl, "channel");
+
+  const restMeta = CORE.formatDetailMeta({
+    channel: "",
+    dateText: new Date(b.ts).toLocaleString(),
+    styleName: b.styleName || "Unbekannt",
+    model: b.model || ""
+  });
+  const metaNodes = [link, sepBeforeChannel, channelEl];
+  if (restMeta) {
+    const restSpan = document.createElement("span");
+    restSpan.textContent = " · " + restMeta;
+    metaNodes.push(restSpan);
+  }
+  detailMeta.textContent = "";
+  detailMeta.replaceChildren(...metaNodes);
+}
+
+function updateEditMetaValidity() {
+  if (!editingMetaState) return;
+  const check = CORE.validateMetadataEdit(editingMetaState.field, $("editMetaInput").value);
+  $("editMetaSaveBtn").disabled = savingMetadataEdit || !check.valid;
+}
+
+function openEditMetaModal(field) {
+  if (!currentBriefing || savingMetadataEdit) return;
+  if (field !== "title" && field !== "channel") return;
+  editingMetaState = { field, videoId: currentBriefing.videoId };
+  const isTitle = field === "title";
+  $("editMetaHeading").textContent = isTitle ? "Titel bearbeiten" : "Kanal bearbeiten";
+  $("editMetaLabel").textContent = isTitle ? "Videotitel" : "Kanalname (optional)";
+  const input = $("editMetaInput");
+  input.maxLength = isTitle ? 300 : 200;
+  input.setAttribute("maxlength", isTitle ? "300" : "200");
+  input.placeholder = isTitle ? "Videotitel eingeben" : "Kanalname (leer zum Entfernen)";
+  input.value = isTitle ? displayBriefingTitle(currentBriefing) : CORE.sanitizeVideoChannel(currentBriefing.channel);
+  const overlay = $("editMetaOverlay");
+  overlay.hidden = false;
+  overlay.classList.add("on");
+  updateEditMetaValidity();
+  input.focus();
+  if (typeof input.select === "function") input.select();
+}
+
+function closeEditMetaModal(options = {}) {
+  const previousField = editingMetaState ? editingMetaState.field : null;
+  editingMetaState = null;
+  const overlay = $("editMetaOverlay");
+  if (!overlay) return;
+  overlay.classList.remove("on");
+  overlay.hidden = true;
+  if (options.restoreFocus && currentBriefing && previousField) {
+    if (previousField === "title") {
+      $("detailTitle").focus();
+    } else if (previousField === "channel") {
+      const channelSlot = Array.from($("detailMeta").children).find(el => el.dataset && el.dataset.editField === "channel");
+      if (channelSlot && typeof channelSlot.focus === "function") channelSlot.focus();
+    }
+  }
+}
+
+async function updateVideoMetadata(videoId, patch) {
+  let resultCount = 0;
+  await navigator.locks.request("lmaa-history", async () => {
+    const stored = await chrome.storage.local.get(STORAGE_BRIEFINGS);
+    const currentList = stored[STORAGE_BRIEFINGS] || [];
+    const { briefings: next, updatedCount } = CORE.applyVideoMetadataUpdate(currentList, videoId, patch);
+    resultCount = updatedCount;
+    if (updatedCount > 0) {
+      await chrome.storage.local.set({ [STORAGE_BRIEFINGS]: next });
+    }
+    BRIEFINGS = next;
+    if (currentBriefing) currentBriefing = next.find(b => b.id === currentBriefing.id) || null;
+  });
+  if (currentBriefing) renderDetailHeader(currentBriefing);
+  syncToastTitles(BRIEFINGS);
+  renderHistory();
+  return resultCount;
+}
+
+async function saveEditMetaModal() {
+  if (!editingMetaState || savingMetadataEdit) return;
+  const { field, videoId } = editingMetaState;
+  const check = CORE.validateMetadataEdit(field, $("editMetaInput").value);
+  if (!check.valid) {
+    updateEditMetaValidity();
+    return;
+  }
+  savingMetadataEdit = true;
+  updateEditMetaValidity();
+  try {
+    const patch = field === "title" ? { title: check.value } : { channel: check.value };
+    await updateVideoMetadata(videoId, patch);
+    closeEditMetaModal({ restoreFocus: true });
+  } finally {
+    savingMetadataEdit = false;
+    if (editingMetaState) updateEditMetaValidity();
+  }
+}
+
+bindEditableMetaAction($("detailTitle"), "title");
+$("editMetaInput").addEventListener("input", updateEditMetaValidity);
+$("editMetaInput").addEventListener("keydown", event => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    saveEditMetaModal();
+  } else if (event.key === "Escape" && !savingMetadataEdit) {
+    event.preventDefault();
+    closeEditMetaModal({ restoreFocus: true });
+  }
+});
+$("editMetaSaveBtn").addEventListener("click", saveEditMetaModal);
+$("editMetaCancelBtn").addEventListener("click", () => {
+  if (!savingMetadataEdit) closeEditMetaModal({ restoreFocus: true });
+});
+$("editMetaOverlay").addEventListener("click", event => {
+  if (event.target === $("editMetaOverlay") && !savingMetadataEdit) {
+    closeEditMetaModal({ restoreFocus: true });
+  }
+});
+addEventListener("keydown", event => {
+  if (event.key === "Escape" && editingMetaState && !savingMetadataEdit) {
+    event.preventDefault();
+    closeEditMetaModal({ restoreFocus: true });
+  }
+});
+
 function openBriefing(id, options = {}) {
   const b = BRIEFINGS.find(x => x.id === id);
   if (!b) return;
@@ -472,31 +660,13 @@ function openBriefing(id, options = {}) {
   const sameBriefing = previousId === b.id;
   if (previousId && !sameBriefing) {
     CORE.saveChatDraft(chatDrafts, previousId, $("chatInput").value);
+    closeEditMetaModal();
   }
   currentBriefing = b;
   dismissBriefingToast(b.id);
   $("view-home").style.display = "none";
   $("view-detail").style.display = "block";
-  $("detailTitle").textContent = displayBriefingTitle(b);
-  const detailMeta = $("detailMeta");
-  const link = document.createElement("a");
-  link.href = CORE.canonicalUrl(b.videoId);
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  link.textContent = "YouTube-Link";
-  const metaSummary = CORE.formatDetailMeta({
-    channel: b.channel,
-    dateText: new Date(b.ts).toLocaleString(),
-    styleName: b.styleName || "Unbekannt"
-  });
-  const metaNodes = [link];
-  if (metaSummary) {
-    const metaSpan = document.createElement("span");
-    metaSpan.textContent = " · " + metaSummary;
-    metaNodes.push(metaSpan);
-  }
-  detailMeta.textContent = "";
-  detailMeta.replaceChildren(...metaNodes);
+  renderDetailHeader(b);
   $("detailContent").innerHTML = renderMarkdown(b.markdown, b.videoId);
   renderMath($("detailContent"));
   if (!sameBriefing) {
@@ -512,6 +682,7 @@ $("backBtn").addEventListener("click", () => {
 
 function showHome() {
   persistCurrentChatDraft();
+  closeEditMetaModal();
   $("view-detail").style.display = "none";
   $("view-home").style.display = "block";
   currentBriefing = null;
@@ -1168,9 +1339,16 @@ chrome.storage.onChanged.addListener((changes, area) => {
     pruneRemovedBriefings(BRIEFINGS);
     if (previousId) {
       currentBriefing = BRIEFINGS.find(b => b.id === previousId) || null;
-      if (currentBriefing) renderChat();
-      else { $("chatInput").value = ""; showHome(); }
+      if (currentBriefing) {
+        renderDetailHeader(currentBriefing);
+        renderChat();
+      } else {
+        closeEditMetaModal();
+        $("chatInput").value = "";
+        showHome();
+      }
     }
+    syncToastTitles(BRIEFINGS);
     renderHistory();
   }
 });

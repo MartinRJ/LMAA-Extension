@@ -27,6 +27,24 @@ test('archive export and merge roundtrip preserve empty channel and fallback tit
   broken.channel = undefined;
   assert.throws(() => data.exportArchive([broken], []), /ARCHIVE_FIELD_INVALID/);
 });
+test('archive export and import remain compatible after editing title and clearing channel', () => {
+  const original = fixture();
+  const edited = core.applyVideoMetadataUpdate([original], original.videoId, {
+    title: 'Bearbeiteter Titel',
+    channel: ''
+  });
+  assert.equal(edited.updatedCount, 1);
+  const archiveText = data.exportArchive(edited.briefings, []);
+  const validated = data.validateArchive(archiveText);
+  assert.equal(validated.briefings[0].title, 'Bearbeiteter Titel');
+  assert.equal(validated.briefings[0].channel, '');
+
+  // Merging edited archive against an older unedited local briefing causes no conflict
+  validated.briefings[0].messages.push({ id: 'message-edit-sync', role: 'assistant', content: 'Sync ok', ts: 5 });
+  const merged = data.mergeArchive([original], validated);
+  assert.equal(merged.addedBriefings, 0);
+  assert.equal(merged.addedMessages, 1);
+});
 test('repeat import is idempotent and merges divergent chat histories', () => {
   const b = fixture(), incoming = structuredClone(b);
   incoming.messages.push({id:'message-2',role:'assistant',content:'Darum.',ts:3});

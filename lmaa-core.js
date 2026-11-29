@@ -610,6 +610,51 @@
     return sanitizeMetadataText(raw, MAX_VIDEO_CHANNEL_LENGTH);
   }
 
+  function validateMetadataEdit(field, rawValue) {
+    if (field === "title") {
+      const value = sanitizeVideoTitle(rawValue);
+      return { valid: value.length > 0, value };
+    }
+    if (field === "channel") {
+      return { valid: true, value: sanitizeVideoChannel(rawValue) };
+    }
+    return { valid: false, value: "" };
+  }
+
+  function applyVideoMetadataUpdate(briefings, videoId, patch) {
+    const list = Array.isArray(briefings) ? briefings : [];
+    const cloneItem = item => (item && typeof item === "object" ? { ...item } : item);
+    if (!/^[A-Za-z0-9_-]{11}$/.test(videoId || "") || !patch || typeof patch !== "object") {
+      return { briefings: list.map(cloneItem), updatedCount: 0 };
+    }
+    const hasTitle = Object.prototype.hasOwnProperty.call(patch, "title") && patch.title !== undefined;
+    const hasChannel = Object.prototype.hasOwnProperty.call(patch, "channel") && patch.channel !== undefined;
+    if (!hasTitle && !hasChannel) {
+      return { briefings: list.map(cloneItem), updatedCount: 0 };
+    }
+    const updates = {};
+    if (hasTitle) {
+      const titleCheck = validateMetadataEdit("title", patch.title);
+      if (!titleCheck.valid) {
+        return { briefings: list.map(cloneItem), updatedCount: 0 };
+      }
+      updates.title = titleCheck.value;
+    }
+    if (hasChannel) {
+      updates.channel = validateMetadataEdit("channel", patch.channel).value;
+    }
+    let updatedCount = 0;
+    const nextBriefings = list.map(item => {
+      if (!item || typeof item !== "object") return item;
+      if (item.videoId !== videoId) return { ...item };
+      const changed = (hasTitle && item.title !== updates.title) ||
+        (hasChannel && item.channel !== updates.channel);
+      if (changed) updatedCount += 1;
+      return { ...item, ...updates };
+    });
+    return { briefings: nextBriefings, updatedCount };
+  }
+
   function fallbackVideoTitle(videoId) {
     requireVideoId(videoId);
     return "YouTube-Video (?v=" + videoId + ")";
@@ -739,6 +784,8 @@
     clearChatDraft,
     sanitizeVideoTitle,
     sanitizeVideoChannel,
+    validateMetadataEdit,
+    applyVideoMetadataUpdate,
     fallbackVideoTitle,
     isFallbackVideoTitle,
     extractEmbeddedVideoMetadata,

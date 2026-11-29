@@ -1143,3 +1143,522 @@ test("lmaa.js handles oEmbed 401 with Innertube fallback, overwrite protection a
   assert.equal(protectedBriefing.title, "Innertube <b>Titel</b>");
   assert.equal(protectedBriefing.channel, "Innertube Kanal");
 });
+
+test("validateMetadataEdit validates and sanitizes title, channel and unknown fields", () => {
+  assert.deepEqual(
+    Core.validateMetadataEdit("title", "  Neuer\r\n\tTitel\u0007  "),
+    { valid: true, value: "Neuer Titel" }
+  );
+  assert.equal(Core.validateMetadataEdit("title", "A".repeat(350)).value.length, 300);
+  assert.equal(Core.validateMetadataEdit("title", "A".repeat(299) + "😃Z").value, "A".repeat(299));
+  for (const blank of ["", "   \n\t ", "\u0000\u0007", null, undefined, 123]) {
+    assert.deepEqual(Core.validateMetadataEdit("title", blank), { valid: false, value: "" });
+  }
+
+  assert.deepEqual(
+    Core.validateMetadataEdit("channel", "  Mein\u0000\nKanal  "),
+    { valid: true, value: "Mein Kanal" }
+  );
+  assert.equal(Core.validateMetadataEdit("channel", "B".repeat(250)).value.length, 200);
+  assert.equal(Core.validateMetadataEdit("channel", "B".repeat(199) + "😃Z").value, "B".repeat(199));
+  for (const empty of ["", "   \t\n ", "\u0000", null, undefined]) {
+    assert.deepEqual(Core.validateMetadataEdit("channel", empty), { valid: true, value: "" });
+  }
+
+  for (const unknown of ["markdown", "videoId", "", null, undefined]) {
+    assert.deepEqual(Core.validateMetadataEdit(unknown, "Text"), { valid: false, value: "" });
+  }
+});
+
+test("applyVideoMetadataUpdate updates all briefings for videoId immutably and rejects blank titles", () => {
+  const original = [
+    { id: "b1", videoId: "NmHhXoTckcM", title: "Alt", channel: "Alter Kanal", ts: 100 },
+    { id: "b2", videoId: "dQw4w9WgXcQ", title: "Anderes", channel: "Anderer Kanal", ts: 200 },
+    { id: "b3", videoId: "NmHhXoTckcM", title: "Alt 2", channel: "Alter Kanal", ts: 300 }
+  ];
+  const snapshot = structuredClone(original);
+
+  // Update title across all matching briefings
+  const titleUpdated = Core.applyVideoMetadataUpdate(original, "NmHhXoTckcM", {
+    title: "  Neu\n\tTitel  "
+  });
+  assert.equal(titleUpdated.updatedCount, 2);
+  assert.notEqual(titleUpdated.briefings, original);
+  assert.notEqual(titleUpdated.briefings[0], original[0]);
+  assert.notEqual(titleUpdated.briefings[1], original[1]);
+  assert.notEqual(titleUpdated.briefings[2], original[2]);
+  assert.equal(titleUpdated.briefings[0].title, "Neu Titel");
+  assert.equal(titleUpdated.briefings[0].channel, "Alter Kanal");
+  assert.equal(titleUpdated.briefings[1].title, "Anderes");
+  assert.equal(titleUpdated.briefings[2].title, "Neu Titel");
+  assert.equal(titleUpdated.briefings[2].channel, "Alter Kanal");
+  assert.deepEqual(original, snapshot);
+
+  // Clear channel across all matching briefings (empty channel is allowed)
+  const channelCleared = Core.applyVideoMetadataUpdate(titleUpdated.briefings, "NmHhXoTckcM", {
+    channel: "   \n "
+  });
+  assert.equal(channelCleared.updatedCount, 2);
+  assert.equal(channelCleared.briefings[0].title, "Neu Titel");
+  assert.equal(channelCleared.briefings[0].channel, "");
+  assert.equal(channelCleared.briefings[1].channel, "Anderer Kanal");
+  assert.equal(channelCleared.briefings[2].channel, "");
+
+  // Reject blank title without overwriting anything (even if channel is also passed)
+  const rejectedTitleOnly = Core.applyVideoMetadataUpdate(original, "NmHhXoTckcM", { title: "   \t" });
+  assert.equal(rejectedTitleOnly.updatedCount, 0);
+  assert.deepEqual(rejectedTitleOnly.briefings, snapshot);
+
+  const rejectedMixed = Core.applyVideoMetadataUpdate(original, "NmHhXoTckcM", {
+    title: "\u0007  ",
+    channel: "Sollte nicht gesetzt werden"
+  });
+  assert.equal(rejectedMixed.updatedCount, 0);
+  assert.deepEqual(rejectedMixed.briefings, snapshot);
+
+  // Combined sanitized patch with length limits
+  const bothUpdated = Core.applyVideoMetadataUpdate(original, "NmHhXoTckcM", {
+    title: "T".repeat(320),
+    channel: "C".repeat(220)
+  });
+  assert.equal(bothUpdated.updatedCount, 2);
+  assert.equal(bothUpdated.briefings[0].title.length, 300);
+  assert.equal(bothUpdated.briefings[0].channel.length, 200);
+  assert.equal(bothUpdated.briefings[2].title.length, 300);
+  assert.equal(bothUpdated.briefings[2].channel.length, 200);
+
+  // Unknown videoId updates nothing
+  const noMatch = Core.applyVideoMetadataUpdate(original, "abcdefghijk", { title: "Neu" });
+  assert.equal(noMatch.updatedCount, 0);
+  assert.deepEqual(noMatch.briefings, snapshot);
+});
+
+test("UI defines edit metadata modal overlay and clickable detail title semantics", () => {
+  const html = fs.readFileSync(__dirname + "/lmaa.html", "utf8");
+  assert.match(html, /id="editMetaOverlay"[^>]*class="overlay"[^>]*hidden/);
+  assert.match(html, /id="editMetaInput"/);
+  assert.match(html, /id="editMetaCancelBtn"/);
+  assert.match(html, /id="editMetaSaveBtn"/);
+  assert.match(html, /id="detailTitle"[^>]*role="button"[^>]*tabindex="0"[^>]*title="Titel bearbeiten"/);
+
+  const source = fs.readFileSync(__dirname + "/lmaa.js", "utf8");
+  assert.match(source, /CORE\.validateMetadataEdit\s*\(/);
+  assert.match(source, /CORE\.applyVideoMetadataUpdate\s*\(/);
+});
+
+test("lmaa.js edits title and channel via modal, syncs across video briefings and tabs, and blocks auto-open while open", async () => {
+  const vm = require("node:vm");
+  const Data = require("./lmaa-data.js");
+
+  class FakeElement {
+    constructor(tagName = "div", id = "") {
+      this.tagName = tagName.toUpperCase();
+      this.id = id;
+      this.value = "";
+      this.textContent = "";
+      this.innerHTML = "";
+      this.hidden = false;
+      this.disabled = false;
+      this.title = "";
+      this.maxLength = -1;
+      this.style = {};
+      this.dataset = {};
+      this.attributes = {};
+      this.children = [];
+      this.parentNode = null;
+      this._listeners = new Map();
+      this._classes = new Set();
+      this.classList = {
+        add: (...names) => names.forEach(n => this._classes.add(n)),
+        remove: (...names) => names.forEach(n => this._classes.delete(n)),
+        contains: name => this._classes.has(name)
+      };
+    }
+    set className(value) {
+      this._classes = new Set(String(value || "").split(/\s+/).filter(Boolean));
+    }
+    get className() {
+      return Array.from(this._classes).join(" ");
+    }
+    setAttribute(name, value) {
+      this.attributes[name] = String(value);
+      if (name === "title") this.title = String(value);
+      if (name === "maxlength") this.maxLength = Number(value);
+    }
+    getAttribute(name) { return this.attributes[name] ?? null; }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    dispatchEvent(type, extra = {}) {
+      let stopped = false;
+      const event = {
+        type,
+        target: this,
+        preventDefault() {},
+        stopPropagation() { stopped = true; },
+        ...extra
+      };
+      let node = this;
+      while (node) {
+        for (const fn of node._listeners.get(type) || []) fn(event);
+        if (stopped) break;
+        node = node.parentNode;
+      }
+    }
+    append(...nodes) {
+      for (const child of nodes) {
+        child.parentNode = this;
+        this.children.push(child);
+      }
+    }
+    replaceChildren(...nodes) {
+      this.children.forEach(c => { c.parentNode = null; });
+      this.children = [];
+      this.append(...nodes);
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+    querySelectorAll() { return []; }
+    focus() {}
+    select() {}
+    click() { this.dispatchEvent("click"); }
+  }
+
+  const elements = new Map();
+  const getEl = id => {
+    if (!elements.has(id)) elements.set(id, new FakeElement("div", id));
+    return elements.get(id);
+  };
+  for (const id of [
+    "view-home", "view-detail", "ytUrl", "activeStyleLabel", "analyzeBtn", "focusedBtn",
+    "cancelAnalysisBtn", "focusPanel", "focusInput", "focusSubmit", "focusCancel",
+    "recoveryActions", "statusLog", "historySearch", "historyList", "backBtn",
+    "detailTitle", "detailMeta", "detailContent", "copyBtn", "shareBtn", "regenerateBtn",
+    "deleteBtn", "chatMessages", "chatForm", "chatInput", "chatSend", "chatRetry",
+    "chatStatus", "manageBtn", "manageOverlay", "manageClose", "cfgOpenai",
+    "deleteOpenaiKey", "cfgModel", "cfgStyleSelect", "btnNewStyle", "btnDeleteStyle",
+    "cfgStyleName", "cfgStyleLanguage", "cfgStylePrompt", "cfgRapidapiMode",
+    "cfgRapidapiKey", "deleteRapidapiKey", "rapidapiUsage", "cfgRapidapiEndpoint",
+    "cfgRapidapiMethod", "cfgRapidapiHeaders", "cfgRapidapiBody", "cfgRapidapiTimeout",
+    "cfgRapidapiLimit", "cfgRapidapiCodes", "cfgCurl", "importCurl", "rapidapiDefaults",
+    "cfgSave", "exportHistory", "importHistory", "transferStatus", "wipeBtn",
+    "duplicateOverlay", "duplicateOpenLink", "duplicateCancelBtn", "duplicateNewBtn",
+    "editMetaOverlay", "editMetaHeading", "editMetaLabel", "editMetaInput",
+    "editMetaCancelBtn", "editMetaSaveBtn", "toastContainer"
+  ]) getEl(id);
+  getEl("focusPanel").hidden = true;
+  getEl("cancelAnalysisBtn").hidden = true;
+  getEl("manageOverlay").className = "overlay";
+  getEl("duplicateOverlay").className = "overlay";
+  getEl("editMetaOverlay").className = "overlay";
+  getEl("editMetaOverlay").hidden = true;
+  getEl("view-detail").style.display = "none";
+
+  const storage = {
+    lmaa_settings: {
+      openaiKey: "synthetic-key",
+      model: "gpt-5.6-sol",
+      activeStyleId: "std",
+      styles: [{ id: "std", name: "Standard", prompt: "Standard", isBuiltIn: true }],
+      rapidapiMode: "primary",
+      rapidapiKey: "synthetic-rapid",
+      rapidapiEndpoint: Core.DEFAULT_RAPIDAPI_ENDPOINT,
+      rapidapiMethod: "GET",
+      rapidapiHeaders:
+        "X-RapidAPI-Host: youtube-transcripts.p.rapidapi.com\n" +
+        "X-RapidAPI-Key: {{rapidapi_key}}\nAccept: application/json",
+      rapidapiBody: "",
+      rapidapiTimeoutMs: 30000,
+      rapidapiMaxBytes: 2000000,
+      rapidapiSuccessCodes: [200],
+      rapidapiUsage: { month: "2026-11", attempts: 0, successes: 0 }
+    },
+    lmaa_briefings: [
+      {
+        id: "b-v1-a",
+        videoId: "NmHhXoTckcM",
+        title: "Ursprünglicher Titel",
+        channel: "",
+        markdown: "# Briefing A",
+        ts: 1000,
+        model: "gpt-5.6-sol",
+        styleName: "Standard",
+        transcript: { content: "[00:00:01] Text", label: "TRANSKRIPT" },
+        messages: []
+      },
+      {
+        id: "b-v1-b",
+        videoId: "NmHhXoTckcM",
+        title: "Ursprünglicher Titel",
+        channel: "",
+        markdown: "# Briefing B",
+        ts: 2000,
+        model: "gpt-5.6-sol",
+        styleName: "Kurz",
+        transcript: { content: "[00:00:01] Text", label: "TRANSKRIPT" },
+        messages: []
+      },
+      {
+        id: "b-v2",
+        videoId: "dQw4w9WgXcQ",
+        title: "Anderes Video",
+        channel: "Anderer Kanal",
+        markdown: "# Video 2",
+        ts: 1500,
+        model: "gpt-5.6-sol",
+        styleName: "Standard",
+        transcript: { content: "[00:00:01] Text 2", label: "TRANSKRIPT" },
+        messages: []
+      }
+    ]
+  };
+  const storageListeners = [];
+  const windowListeners = new Map();
+  let copiedText = "";
+  let uuidCounter = 0;
+  const lockCalls = [];
+
+  const sandbox = {
+    LmaaCore: Core,
+    LmaaData: Data,
+    console,
+    setTimeout,
+    clearTimeout,
+    URL,
+    Blob,
+    TextDecoder,
+    AbortSignal,
+    structuredClone,
+    crypto: { randomUUID: () => "edit-uuid-" + (++uuidCounter) },
+    alert: () => {},
+    confirm: () => true,
+    location: { href: "chrome-extension://test/lmaa.html", reload() {} },
+    history: { pushState() {}, replaceState() {}, back() {} },
+    addEventListener(type, fn) {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(fn);
+    },
+    getComputedStyle: el => ({ display: !el.hidden && el.classList.contains("on") ? "flex" : "none" }),
+    document: {
+      getElementById: getEl,
+      createElement: tag => new FakeElement(tag),
+      querySelectorAll: selector => selector === ".overlay"
+        ? [getEl("manageOverlay"), getEl("duplicateOverlay"), getEl("editMetaOverlay")]
+        : []
+    },
+    navigator: {
+      locks: {
+        request: async (name, fn) => {
+          lockCalls.push(name);
+          return fn();
+        },
+        query: async () => ({ held: [] })
+      },
+      clipboard: {
+        readText: async () => "",
+        writeText: async text => { copiedText = text; }
+      }
+    },
+    chrome: {
+      storage: {
+        local: {
+          get: async keys => {
+            if (keys === null || keys === undefined) return structuredClone(storage);
+            const list = Array.isArray(keys) ? keys : [keys];
+            const out = {};
+            for (const key of list) if (key in storage) out[key] = structuredClone(storage[key]);
+            return out;
+          },
+          set: async obj => {
+            const changes = {};
+            for (const [k, v] of Object.entries(obj)) {
+              changes[k] = { oldValue: structuredClone(storage[k]), newValue: structuredClone(v) };
+              storage[k] = structuredClone(v);
+            }
+            for (const fn of storageListeners) fn(changes, "local");
+          },
+          remove: async key => { delete storage[key]; },
+          clear: cb => { cb && cb(); }
+        },
+        onChanged: { addListener: fn => storageListeners.push(fn) }
+      }
+    },
+    fetch: async url => {
+      const s = String(url);
+      if (s.includes("/oembed")) {
+        return { ok: true, status: 200, json: async () => ({ title: "Hintergrund Video", author_name: "Hintergrund Kanal" }) };
+      }
+      if (s.includes("rapidapi.com")) {
+        const bytes = Buffer.from('{"transcript":"[00:00:01] Hallo"}', "utf8");
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+        };
+      }
+      if (s.includes("api.openai.com/v1/responses")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            output: [{ type: "message", content: [{ type: "output_text", text: "# Hintergrund Briefing" }] }]
+          })
+        };
+      }
+      throw new Error("Unexpected fetch: " + s);
+    }
+  };
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(__dirname + "/lmaa.js", "utf8"), ctx, { filename: "lmaa.js" });
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  // 1. Open Detail for b-v1-a and type an active chat draft
+  vm.runInContext('openBriefing("b-v1-a")', ctx);
+  const chatInput = getEl("chatInput");
+  chatInput.value = "Mein aktiver Chat-Entwurf";
+  chatInput.dispatchEvent("input");
+
+  // Click #detailTitle -> opens edit modal for title
+  const detailTitle = getEl("detailTitle");
+  const editOverlay = getEl("editMetaOverlay");
+  const editInput = getEl("editMetaInput");
+  const editSaveBtn = getEl("editMetaSaveBtn");
+  const editCancelBtn = getEl("editMetaCancelBtn");
+
+  detailTitle.click();
+  assert.equal(editOverlay.hidden, false);
+  assert.equal(editOverlay.classList.contains("on"), true);
+  assert.equal(getEl("editMetaHeading").textContent, "Titel bearbeiten");
+  assert.equal(editInput.value, "Ursprünglicher Titel");
+  assert.equal(editInput.maxLength, 300);
+  assert.equal(editSaveBtn.disabled, false);
+
+  // Blank title disables OK button and blocks Enter save
+  editInput.value = "   \t  ";
+  editInput.dispatchEvent("input");
+  assert.equal(editSaveBtn.disabled, true);
+  editInput.dispatchEvent("keydown", { key: "Enter" });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(editOverlay.hidden, false);
+  assert.equal(storage.lmaa_briefings.find(b => b.id === "b-v1-a").title, "Ursprünglicher Titel");
+
+  // Valid sanitized title enables OK and persists across all briefings of same videoId
+  editInput.value = "  <b>Neuer\nTitel</b>  ";
+  editInput.dispatchEvent("input");
+  assert.equal(editSaveBtn.disabled, false);
+  editSaveBtn.click();
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  assert.equal(editOverlay.hidden, true);
+  assert.equal(editOverlay.classList.contains("on"), false);
+  assert.ok(lockCalls.includes("lmaa-history"));
+  assert.equal(storage.lmaa_briefings.find(b => b.id === "b-v1-a").title, "<b>Neuer Titel</b>");
+  assert.equal(storage.lmaa_briefings.find(b => b.id === "b-v1-b").title, "<b>Neuer Titel</b>");
+  assert.equal(storage.lmaa_briefings.find(b => b.id === "b-v2").title, "Anderes Video");
+  assert.equal(detailTitle.textContent, "<b>Neuer Titel</b>");
+  assert.equal(detailTitle.innerHTML, "");
+  assert.equal(chatInput.value, "Mein aktiver Chat-Entwurf");
+
+  // History list and Copy export reflect updated title immediately
+  const historyTitles = getEl("historyList").children.map(item => item.children[0].children[0].textContent);
+  assert.equal(historyTitles.filter(t => t === "<b>Neuer Titel</b>").length, 2);
+  getEl("copyBtn").click();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.match(copiedText, /^Titel: <b>Neuer Titel<\/b>\nURL: https:\/\/www\.youtube\.com\/watch\?v=NmHhXoTckcM/);
+
+  // 2. Empty channel shows clickable "Kanal hinzufügen" placeholder in #detailMeta
+  const findChannelSlot = () => getEl("detailMeta").children.find(c => c.dataset.editField === "channel");
+  let channelSlot = findChannelSlot();
+  assert.ok(channelSlot);
+  assert.equal(channelSlot.textContent, "Kanal hinzufügen");
+  assert.equal(channelSlot.getAttribute("role"), "button");
+  assert.equal(channelSlot.getAttribute("tabindex"), "0");
+  assert.equal(channelSlot.getAttribute("title"), "Kanal hinzufügen");
+  assert.equal(getEl("detailMeta").innerHTML, "");
+  const metaTextBeforeChannel = getEl("detailMeta").children.map(c => c.textContent).join("");
+  assert.ok(metaTextBeforeChannel.includes("YouTube-Link · Kanal hinzufügen · Erstellt:"));
+  assert.equal(metaTextBeforeChannel.includes("Kanal:"), false);
+
+  // Open channel modal via keyboard Enter, set channel and save with Enter
+  channelSlot.dispatchEvent("keydown", { key: "Enter" });
+  assert.equal(editOverlay.hidden, false);
+  assert.equal(getEl("editMetaHeading").textContent, "Kanal bearbeiten");
+  assert.equal(editInput.value, "");
+  assert.equal(editInput.maxLength, 200);
+  assert.equal(editSaveBtn.disabled, false);
+
+  editInput.value = "  Neuer <i>Kanal</i>  ";
+  editInput.dispatchEvent("input");
+  editInput.dispatchEvent("keydown", { key: "Enter" });
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  assert.equal(editOverlay.hidden, true);
+  assert.equal(storage.lmaa_briefings.find(b => b.id === "b-v1-a").channel, "Neuer <i>Kanal</i>");
+  assert.equal(storage.lmaa_briefings.find(b => b.id === "b-v1-b").channel, "Neuer <i>Kanal</i>");
+  assert.equal(storage.lmaa_briefings.find(b => b.id === "b-v2").channel, "Anderer Kanal");
+  channelSlot = findChannelSlot();
+  assert.equal(channelSlot.textContent, "Kanal: Neuer <i>Kanal</i>");
+  assert.equal(channelSlot.innerHTML, "");
+  assert.equal(channelSlot.getAttribute("title"), "Kanal bearbeiten");
+  assert.equal(chatInput.value, "Mein aktiver Chat-Entwurf");
+
+  // Clear channel back to "" -> placeholder returns & export omits "Kanal:" line
+  channelSlot.click();
+  assert.equal(editInput.value, "Neuer <i>Kanal</i>");
+  editInput.value = "   ";
+  editInput.dispatchEvent("input");
+  assert.equal(editSaveBtn.disabled, false);
+  editSaveBtn.click();
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  assert.equal(storage.lmaa_briefings.find(b => b.id === "b-v1-a").channel, "");
+  assert.equal(storage.lmaa_briefings.find(b => b.id === "b-v1-b").channel, "");
+  channelSlot = findChannelSlot();
+  assert.equal(channelSlot.textContent, "Kanal hinzufügen");
+  getEl("copyBtn").click();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(copiedText.includes("Kanal:"), false);
+
+  // Escape & backdrop click close modal cleanly without saving
+  detailTitle.click();
+  editInput.value = "Abgebrochener Titel";
+  for (const fn of windowListeners.get("keydown") || []) fn({ key: "Escape", preventDefault() {} });
+  assert.equal(editOverlay.hidden, true);
+  assert.equal(detailTitle.textContent, "<b>Neuer Titel</b>");
+
+  detailTitle.click();
+  editOverlay.click();
+  assert.equal(editOverlay.hidden, true);
+  detailTitle.click();
+  editCancelBtn.click();
+  assert.equal(editOverlay.hidden, true);
+
+  // 3. External storage.onChanged (other tab edit) updates open detail header & history without clearing #chatInput
+  const externalUpdated = Core.applyVideoMetadataUpdate(storage.lmaa_briefings, "NmHhXoTckcM", {
+    title: "Tab-2 Titel",
+    channel: "Tab-2 Kanal"
+  }).briefings;
+  await sandbox.chrome.storage.local.set({ lmaa_briefings: externalUpdated });
+  assert.equal(detailTitle.textContent, "Tab-2 Titel");
+  assert.equal(findChannelSlot().textContent, "Kanal: Tab-2 Kanal");
+  assert.equal(chatInput.value, "Mein aktiver Chat-Entwurf");
+
+  // 4. Open #editMetaOverlay blocks auto-open on briefing completion (hasOpenModal() === true -> toast)
+  vm.runInContext("showHome()", ctx);
+  assert.equal(vm.runInContext("currentBriefing", ctx), null);
+  // Open editMetaOverlay (simulating open modal guard) and verify hasOpenModal() === true
+  editOverlay.hidden = false;
+  editOverlay.classList.add("on");
+  assert.equal(vm.runInContext("hasOpenModal()", ctx), true);
+  await vm.runInContext('analyze("https://youtu.be/abcdefghijk", "", false)', ctx);
+  assert.equal(vm.runInContext("currentBriefing", ctx), null);
+  assert.equal(getEl("toastContainer").children.length, 1);
+  assert.equal(getEl("toastContainer").children[0].children[0].children[1].textContent, "Hintergrund Video");
+});

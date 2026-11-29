@@ -71,6 +71,9 @@
   .md-body blockquote p:last-child{margin-bottom:0}
   .md-body hr{border:0;border-top:1px solid var(--line);margin:24px 0}
   #detailMeta a{color:var(--blue-d)}
+  .editable-meta{cursor:pointer;border-radius:4px;transition:color .12s ease}
+  .editable-meta:hover,.editable-meta:focus-visible{color:var(--accent);text-decoration:underline;text-decoration-style:dotted;text-underline-offset:3px}
+  .editable-meta.is-placeholder{font-style:italic;opacity:.85}
   .md-body a{color:var(--blue-d);text-decoration:underline;text-underline-offset:2px}
   .md-body ul,.md-body ol{padding-left:26px}
   .md-table-wrap{overflow-x:auto;margin:16px 0}
@@ -140,7 +143,7 @@
 <main id="view-detail" style="display:none">
   <div class="card">
     <button class="btn ghost" id="backBtn" style="margin-bottom:16px">← Zurück</button>
-    <h2 id="detailTitle"></h2>
+    <h2 id="detailTitle" class="editable-meta" role="button" tabindex="0" title="Titel bearbeiten"></h2>
     <div id="detailMeta" style="font-size:13px;color:var(--muted);margin-bottom:20px"></div>
     <div id="detailContent" class="md-body" style="border-top:1px solid var(--line);padding-top:20px"></div>
     <div style="margin-top:20px;display:flex;gap:10px;flex-wrap:wrap">
@@ -248,6 +251,18 @@
     <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap">
       <button class="btn ghost" id="duplicateCancelBtn">Abbrechen</button>
       <button class="btn primary" id="duplicateNewBtn">Neues Briefing erstellen</button>
+    </div>
+  </div>
+</div>
+
+<div id="editMetaOverlay" class="overlay" hidden role="dialog" aria-modal="true" aria-labelledby="editMetaHeading">
+  <div class="helpcard" style="max-width:480px">
+    <h2 id="editMetaHeading">Bearbeiten</h2>
+    <label id="editMetaLabel" for="editMetaInput">Wert</label>
+    <input type="text" id="editMetaInput" autocomplete="off">
+    <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap">
+      <button type="button" class="btn ghost" id="editMetaCancelBtn">Abbrechen</button>
+      <button type="button" class="btn primary" id="editMetaSaveBtn">OK</button>
     </div>
   </div>
 </div>
