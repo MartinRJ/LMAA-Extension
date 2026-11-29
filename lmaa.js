@@ -139,7 +139,11 @@ function getBriefingsSorted() {
 }
 
 async function deleteBriefing(id) {
+  const wasCurrent = currentBriefing?.id === id;
   await mutateBriefings(list => { const i = list.findIndex(b => b.id === id); if (i >= 0) list.splice(i, 1); });
+  CORE.clearChatDraft(chatDrafts, id);
+  dismissBriefingToast(id);
+  if (wasCurrent && !currentBriefing) $("chatInput").value = "";
 }
 
 /* ───── Settings ───── */
@@ -294,6 +298,104 @@ $("historyList").addEventListener("click", async (e) => {
 
 let currentBriefing = null;
 let duplicateResolver = null;
+const chatDrafts = new Map();
+
+function persistCurrentChatDraft() {
+  if (!currentBriefing) return;
+  CORE.saveChatDraft(chatDrafts, currentBriefing.id, $("chatInput").value);
+}
+
+$("chatInput").addEventListener("input", persistCurrentChatDraft);
+
+function hasOpenModal() {
+  return Array.from(document.querySelectorAll(".overlay")).some(el => {
+    if (el.hidden) return false;
+    if (el.classList.contains("on")) return true;
+    const style = globalThis.getComputedStyle ? getComputedStyle(el) : null;
+    return style ? style.display !== "none" : false;
+  });
+}
+
+function dismissBriefingToast(briefingId) {
+  const container = $("toastContainer");
+  if (!container || typeof briefingId !== "string" || !briefingId) return;
+  for (const el of Array.from(container.children)) {
+    if (el.dataset.briefingId === briefingId) el.remove();
+  }
+}
+
+function pruneRemovedBriefings(briefings) {
+  const validIds = new Set((Array.isArray(briefings) ? briefings : []).map(b => b && b.id).filter(Boolean));
+  for (const id of Array.from(chatDrafts.keys())) {
+    if (!validIds.has(id)) CORE.clearChatDraft(chatDrafts, id);
+  }
+  const container = $("toastContainer");
+  if (container) {
+    for (const el of Array.from(container.children)) {
+      const id = el.dataset.briefingId;
+      if (id && !validIds.has(id)) el.remove();
+    }
+  }
+}
+
+function openToastBriefing(briefingId) {
+  dismissBriefingToast(briefingId);
+  if (BRIEFINGS.some(item => item.id === briefingId)) {
+    openBriefing(briefingId);
+  }
+}
+
+function showBriefingReadyToast(briefing) {
+  const container = $("toastContainer");
+  if (!container || !briefing || typeof briefing.id !== "string" || !briefing.id) return;
+  const briefingId = briefing.id;
+  dismissBriefingToast(briefingId);
+
+  const card = document.createElement("div");
+  card.className = "toast-card";
+  card.dataset.briefingId = briefingId;
+  card.setAttribute("role", "status");
+
+  const body = document.createElement("div");
+  body.className = "toast-body";
+
+  const kicker = document.createElement("div");
+  kicker.className = "toast-kicker";
+  kicker.textContent = "Briefing fertig";
+
+  const title = document.createElement("div");
+  title.className = "toast-title";
+  title.textContent = briefing.title || "Unbekannt";
+
+  const actions = document.createElement("div");
+  actions.className = "toast-actions";
+
+  const openBtn = document.createElement("button");
+  openBtn.type = "button";
+  openBtn.className = "btn primary toast-open-btn";
+  openBtn.textContent = "Öffnen";
+  openBtn.addEventListener("click", event => {
+    event.stopPropagation();
+    openToastBriefing(briefingId);
+  });
+
+  actions.append(openBtn);
+  body.append(kicker, title, actions);
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "toast-close";
+  closeBtn.setAttribute("aria-label", "Benachrichtigung schließen");
+  closeBtn.textContent = "✕";
+  closeBtn.addEventListener("click", event => {
+    event.stopPropagation();
+    dismissBriefingToast(briefingId);
+  });
+
+  card.addEventListener("click", () => openToastBriefing(briefingId));
+  card.append(body, closeBtn);
+  container.append(card);
+}
 
 function closeDuplicateDialog(decision) {
   $("duplicateOverlay").classList.remove("on");
@@ -319,14 +421,22 @@ $("duplicateCancelBtn").addEventListener("click", () => closeDuplicateDialog("ca
 function openBriefing(id, options = {}) {
   const b = BRIEFINGS.find(x => x.id === id);
   if (!b) return;
+  const previousId = currentBriefing ? currentBriefing.id : null;
+  const sameBriefing = previousId === b.id;
+  if (previousId && !sameBriefing) {
+    CORE.saveChatDraft(chatDrafts, previousId, $("chatInput").value);
+  }
   currentBriefing = b;
+  dismissBriefingToast(b.id);
   $("view-home").style.display = "none";
   $("view-detail").style.display = "block";
   $("detailTitle").textContent = b.title;
   $("detailMeta").innerHTML = '<a href="https://www.youtube.com/watch?v=' + b.videoId + '" target="_blank" rel="noopener noreferrer">YouTube-Link</a> · Kanal: ' + escapeHtml(b.channel) + ' · Erstellt: ' + new Date(b.ts).toLocaleString() + ' · Stil: ' + escapeHtml(b.styleName || "Unbekannt");
   $("detailContent").innerHTML = renderMarkdown(b.markdown, b.videoId);
   renderMath($("detailContent"));
-  $("chatInput").value = "";
+  if (!sameBriefing) {
+    $("chatInput").value = CORE.getChatDraft(chatDrafts, b.id);
+  }
   renderChat();
   if (options.pushHistory !== false) history.pushState({ view: "detail", id }, "");
 }
@@ -336,6 +446,7 @@ $("backBtn").addEventListener("click", () => {
 });
 
 function showHome() {
+  persistCurrentChatDraft();
   $("view-detail").style.display = "none";
   $("view-home").style.display = "block";
   currentBriefing = null;
@@ -707,7 +818,15 @@ async function runAnalysis(url, question, checkDuplicate, recovered) {
     if (!job.background && !job.paused) $("ytUrl").value = "";
     log("Fertig!");
     renderHistory();
-    if (!job.background && !job.paused && $("focusPanel").hidden) openBriefing(b.id);
+    const shouldAutoOpen = CORE.shouldAutoOpenCompletedBriefing({
+      isBackground: Boolean(job.background),
+      isPaused: Boolean(job.paused),
+      isFocusPanelOpen: !$("focusPanel").hidden,
+      hasOpenBriefing: currentBriefing !== null,
+      hasOpenModal: hasOpenModal()
+    });
+    if (shouldAutoOpen) openBriefing(b.id);
+    else showBriefingReadyToast(b);
 
   } catch (err) {
     log("Fehler: " + err.message);
@@ -814,7 +933,7 @@ function renderChat() {
   const messages = currentBriefing.messages || [];
   $("chatMessages").innerHTML = messages.map(m => '<section><strong>' + (m.role === "user" ? "Du" : "LMAA") + '</strong>' + renderMarkdown(m.content, currentBriefing.videoId) + '</section>').join("");
   renderMath($("chatMessages"));
-  const busy = chatting.has(currentBriefing.id);
+  const busy = chatting.has(currentBriefing.id) || submittingChat.has(currentBriefing.id);
   $("chatSend").disabled = busy;
   $("chatInput").disabled = busy;
   $("chatRetry").hidden = busy || messages.at(-1)?.role !== "user";
@@ -868,9 +987,15 @@ $("chatForm").addEventListener("submit", async event => {
       b.messages.push({ id: crypto.randomUUID(), role: "user", content, ts: Math.max(Date.now(), (b.messages.at(-1)?.ts || 0) + 1) });
       b.chatError = "";
     });
-    $("chatInput").value = "";
+    CORE.clearChatDraft(chatDrafts, id);
+    if (currentBriefing?.id === id) $("chatInput").value = "";
     await sendChat(id);
-  } catch (_) { $("chatStatus").textContent = "Nachricht konnte nicht gespeichert werden."; $("chatSend").disabled = false; }
+  } catch (_) {
+    if (currentBriefing?.id === id) {
+      $("chatStatus").textContent = "Nachricht konnte nicht gespeichert werden.";
+      $("chatSend").disabled = false;
+    }
+  }
   finally { submittingChat.delete(id); }
 });
 $("chatRetry").addEventListener("click", () => { if (currentBriefing) sendChat(currentBriefing.id); });
@@ -911,8 +1036,14 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   if (changes[STORAGE_SETTINGS]?.newValue) { SET = changes[STORAGE_SETTINGS].newValue; updateActiveStyle(); }
   if (changes[STORAGE_BRIEFINGS]) {
+    const previousId = currentBriefing?.id || null;
     BRIEFINGS = changes[STORAGE_BRIEFINGS].newValue || [];
-    if (currentBriefing) { currentBriefing = BRIEFINGS.find(b => b.id === currentBriefing.id) || null; if (currentBriefing) renderChat(); else showHome(); }
+    pruneRemovedBriefings(BRIEFINGS);
+    if (previousId) {
+      currentBriefing = BRIEFINGS.find(b => b.id === previousId) || null;
+      if (currentBriefing) renderChat();
+      else { $("chatInput").value = ""; showHome(); }
+    }
     renderHistory();
   }
 });

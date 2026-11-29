@@ -172,3 +172,426 @@ test("extension manifest is least-privilege and loads core before UI", () => {
   assert.equal(source.includes("/v1/chat/completions"), false);
   assert.equal(source.includes("?video_id={{video_id}}"), false);
 });
+
+test("shouldAutoOpenCompletedBriefing returns true only when all five focus guards are falsy", () => {
+  const clear = {
+    isBackground: false,
+    isPaused: false,
+    isFocusPanelOpen: false,
+    hasOpenBriefing: false,
+    hasOpenModal: false
+  };
+  assert.equal(Core.shouldAutoOpenCompletedBriefing(clear), true);
+  assert.equal(Core.shouldAutoOpenCompletedBriefing({}), true);
+
+  for (const flag of ["isBackground", "isPaused", "isFocusPanelOpen", "hasOpenBriefing", "hasOpenModal"]) {
+    assert.equal(
+      Core.shouldAutoOpenCompletedBriefing({ ...clear, [flag]: true }),
+      false,
+      "expected false when " + flag + " is true"
+    );
+  }
+  assert.equal(
+    Core.shouldAutoOpenCompletedBriefing({ ...clear, hasOpenBriefing: true, hasOpenModal: true }),
+    false
+  );
+  assert.equal(Core.shouldAutoOpenCompletedBriefing(null), false);
+  assert.equal(Core.shouldAutoOpenCompletedBriefing(undefined), false);
+});
+
+test("chat draft helpers preserve exact spacing, isolate per briefing and clean up blank/cleared entries", () => {
+  const drafts = new Map();
+  assert.equal(Core.getChatDraft(drafts, "briefing-a"), "");
+
+  Core.saveChatDraft(drafts, "briefing-a", "  Erste Frage mit Leerzeichen \n ");
+  Core.saveChatDraft(drafts, "briefing-b", "Zweite Frage");
+  assert.equal(Core.getChatDraft(drafts, "briefing-a"), "  Erste Frage mit Leerzeichen \n ");
+  assert.equal(Core.getChatDraft(drafts, "briefing-b"), "Zweite Frage");
+
+  // Whitespace-only or empty text removes the draft entry
+  Core.saveChatDraft(drafts, "briefing-a", "   \t\n ");
+  assert.equal(drafts.has("briefing-a"), false);
+  assert.equal(Core.getChatDraft(drafts, "briefing-a"), "");
+  assert.equal(Core.getChatDraft(drafts, "briefing-b"), "Zweite Frage");
+
+  Core.saveChatDraft(drafts, "briefing-b", "");
+  assert.equal(drafts.has("briefing-b"), false);
+
+  // Explicit clear removes entry and is safe for unknown/invalid inputs
+  Core.saveChatDraft(drafts, "briefing-c", "Bleibt bis clear");
+  Core.clearChatDraft(drafts, "briefing-c");
+  assert.equal(drafts.has("briefing-c"), false);
+  assert.equal(Core.getChatDraft(drafts, "briefing-c"), "");
+  assert.doesNotThrow(() => Core.clearChatDraft(drafts, "missing-id"));
+  assert.doesNotThrow(() => Core.clearChatDraft(null, "briefing-c"));
+
+  // Invalid briefingId does not pollute Map
+  Core.saveChatDraft(drafts, "", "Ignorieren");
+  Core.saveChatDraft(drafts, "   ", "Ignorieren");
+  Core.saveChatDraft(drafts, null, "Ignorieren");
+  assert.equal(drafts.size, 0);
+  assert.equal(Core.getChatDraft(null, "briefing-a"), "");
+  assert.equal(Core.getChatDraft(drafts, ""), "");
+});
+
+test("UI integrates focus protection, top-right toast stack and per-briefing chat drafts", () => {
+  const html = fs.readFileSync(__dirname + "/lmaa.html", "utf8");
+  assert.match(html, /id="toastContainer"[^>]*aria-live="polite"/);
+  assert.match(html, /#toastContainer\s*\{[^}]*position:\s*fixed/);
+  assert.match(html, /#toastContainer\s*\{[^}]*top:\s*66px/);
+  assert.match(html, /#toastContainer\s*\{[^}]*right:\s*16px/);
+  assert.match(html, /#toastContainer\s*\{[^}]*z-index:\s*40/);
+
+  const source = fs.readFileSync(__dirname + "/lmaa.js", "utf8");
+  assert.match(source, /CORE\.shouldAutoOpenCompletedBriefing\s*\(/);
+  assert.match(source, /function\s+hasOpenModal\s*\(/);
+  assert.match(source, /function\s+showBriefingReadyToast\s*\(/);
+  assert.match(source, /function\s+dismissBriefingToast\s*\(/);
+  assert.match(source, /aria-label",\s*"Benachrichtigung schließen"/);
+  assert.match(source, /CORE\.saveChatDraft\s*\(/);
+  assert.match(source, /CORE\.getChatDraft\s*\(/);
+  assert.match(source, /CORE\.clearChatDraft\s*\(/);
+});
+
+test("lmaa.js protects open briefing focus, renders safe top-right toasts and preserves chat drafts", async () => {
+  const vm = require("node:vm");
+  const Data = require("./lmaa-data.js");
+
+  class FakeElement {
+    constructor(tagName = "div", id = "") {
+      this.tagName = tagName.toUpperCase();
+      this.id = id;
+      this.value = "";
+      this.textContent = "";
+      this.innerHTML = "";
+      this.hidden = false;
+      this.disabled = false;
+      this.style = {};
+      this.dataset = {};
+      this.attributes = {};
+      this.children = [];
+      this.parentNode = null;
+      this._listeners = new Map();
+      this._classes = new Set();
+      this.classList = {
+        add: (...names) => names.forEach(n => this._classes.add(n)),
+        remove: (...names) => names.forEach(n => this._classes.delete(n)),
+        contains: name => this._classes.has(name)
+      };
+    }
+    set className(value) {
+      this._classes = new Set(String(value || "").split(/\s+/).filter(Boolean));
+    }
+    get className() {
+      return Array.from(this._classes).join(" ");
+    }
+    setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) { return this.attributes[name] ?? null; }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    dispatchEvent(type, extra = {}) {
+      let stopped = false;
+      const event = {
+        type,
+        target: this,
+        preventDefault() {},
+        stopPropagation() { stopped = true; },
+        ...extra
+      };
+      let node = this;
+      while (node) {
+        for (const fn of node._listeners.get(type) || []) fn(event);
+        if (stopped) break;
+        node = node.parentNode;
+      }
+    }
+    append(...nodes) {
+      for (const child of nodes) {
+        child.parentNode = this;
+        this.children.push(child);
+      }
+    }
+    replaceChildren(...nodes) {
+      this.children.forEach(c => { c.parentNode = null; });
+      this.children = [];
+      this.append(...nodes);
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+    querySelectorAll() { return []; }
+    focus() {}
+    click() { this.dispatchEvent("click"); }
+  }
+
+  const elements = new Map();
+  const getEl = id => {
+    if (!elements.has(id)) elements.set(id, new FakeElement("div", id));
+    return elements.get(id);
+  };
+  for (const id of [
+    "view-home", "view-detail", "ytUrl", "activeStyleLabel", "analyzeBtn", "focusedBtn",
+    "cancelAnalysisBtn", "focusPanel", "focusInput", "focusSubmit", "focusCancel",
+    "recoveryActions", "statusLog", "historySearch", "historyList", "backBtn",
+    "detailTitle", "detailMeta", "detailContent", "copyBtn", "shareBtn", "regenerateBtn",
+    "deleteBtn", "chatMessages", "chatForm", "chatInput", "chatSend", "chatRetry",
+    "chatStatus", "manageBtn", "manageOverlay", "manageClose", "cfgOpenai",
+    "deleteOpenaiKey", "cfgModel", "cfgStyleSelect", "btnNewStyle", "btnDeleteStyle",
+    "cfgStyleName", "cfgStyleLanguage", "cfgStylePrompt", "cfgRapidapiMode",
+    "cfgRapidapiKey", "deleteRapidapiKey", "rapidapiUsage", "cfgRapidapiEndpoint",
+    "cfgRapidapiMethod", "cfgRapidapiHeaders", "cfgRapidapiBody", "cfgRapidapiTimeout",
+    "cfgRapidapiLimit", "cfgRapidapiCodes", "cfgCurl", "importCurl", "rapidapiDefaults",
+    "cfgSave", "exportHistory", "importHistory", "transferStatus", "wipeBtn",
+    "duplicateOverlay", "duplicateOpenLink", "duplicateCancelBtn", "duplicateNewBtn",
+    "toastContainer"
+  ]) getEl(id);
+  getEl("focusPanel").hidden = true;
+  getEl("cancelAnalysisBtn").hidden = true;
+  getEl("manageOverlay").className = "overlay";
+  getEl("duplicateOverlay").className = "overlay";
+  getEl("view-detail").style.display = "none";
+
+  const briefingB = {
+    id: "briefing-b",
+    videoId: "NmHhXoTckcM",
+    title: "Briefing B",
+    channel: "Kanal B",
+    markdown: "# B",
+    ts: 1000,
+    styleName: "Standard",
+    transcript: { content: "[00:00:01] Text B", label: "TRANSKRIPT" },
+    messages: []
+  };
+  const storage = {
+    lmaa_settings: {
+      openaiKey: "synthetic-key",
+      model: "gpt-5.6-sol",
+      activeStyleId: "std",
+      styles: [{ id: "std", name: "Standard", prompt: "Standard", isBuiltIn: true }],
+      rapidapiMode: "primary",
+      rapidapiKey: "synthetic-rapid",
+      rapidapiEndpoint: Core.DEFAULT_RAPIDAPI_ENDPOINT,
+      rapidapiMethod: "GET",
+      rapidapiHeaders:
+        "X-RapidAPI-Host: youtube-transcripts.p.rapidapi.com\n" +
+        "X-RapidAPI-Key: {{rapidapi_key}}\nAccept: application/json",
+      rapidapiBody: "",
+      rapidapiTimeoutMs: 30000,
+      rapidapiMaxBytes: 2000000,
+      rapidapiSuccessCodes: [200],
+      rapidapiUsage: { month: "2026-11", attempts: 0, successes: 0 }
+    },
+    lmaa_briefings: [structuredClone(briefingB)]
+  };
+  const storageListeners = [];
+  let uuidCounter = 0;
+
+  const sandbox = {
+    LmaaCore: Core,
+    LmaaData: Data,
+    console,
+    setTimeout,
+    clearTimeout,
+    URL,
+    Blob,
+    TextDecoder,
+    AbortSignal,
+    structuredClone,
+    crypto: { randomUUID: () => "uuid-" + (++uuidCounter) },
+    alert: () => {},
+    confirm: () => true,
+    location: { href: "chrome-extension://test/lmaa.html", reload() {} },
+    history: { pushState() {}, replaceState() {}, back() {} },
+    addEventListener() {},
+    getComputedStyle: el => ({ display: el.classList.contains("on") ? "flex" : "none" }),
+    document: {
+      getElementById: getEl,
+      createElement: tag => new FakeElement(tag),
+      querySelectorAll: selector => selector === ".overlay"
+        ? [getEl("manageOverlay"), getEl("duplicateOverlay")]
+        : []
+    },
+    navigator: {
+      locks: {
+        request: async (_name, fn) => fn(),
+        query: async () => ({ held: [] })
+      },
+      clipboard: { readText: async () => "" }
+    },
+    chrome: {
+      storage: {
+        local: {
+          get: async keys => {
+            if (keys === null || keys === undefined) return structuredClone(storage);
+            const list = Array.isArray(keys) ? keys : [keys];
+            const out = {};
+            for (const key of list) if (key in storage) out[key] = structuredClone(storage[key]);
+            return out;
+          },
+          set: async obj => {
+            const changes = {};
+            for (const [k, v] of Object.entries(obj)) {
+              changes[k] = { oldValue: structuredClone(storage[k]), newValue: structuredClone(v) };
+              storage[k] = structuredClone(v);
+            }
+            for (const fn of storageListeners) fn(changes, "local");
+          },
+          remove: async key => { delete storage[key]; },
+          clear: cb => { cb && cb(); }
+        },
+        onChanged: { addListener: fn => storageListeners.push(fn) }
+      }
+    },
+    fetch: async url => {
+      const s = String(url);
+      if (s.includes("/oembed")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ title: "<img src=x onerror=alert(1)> Video A", author_name: "Kanal A" })
+        };
+      }
+      if (s.includes("rapidapi.com")) {
+        const bytes = Buffer.from('{"transcript":"[00:00:01] Hallo"}', "utf8");
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+        };
+      }
+      if (s.includes("api.openai.com/v1/responses")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            output: [{ type: "message", content: [{ type: "output_text", text: "# Briefing A" }] }]
+          })
+        };
+      }
+      throw new Error("Unexpected fetch: " + s);
+    }
+  };
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(__dirname + "/lmaa.js", "utf8"), ctx, { filename: "lmaa.js" });
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  // 1. Open Briefing B and type a chat draft with leading/trailing whitespace.
+  vm.runInContext('openBriefing("briefing-b")', ctx);
+  const chatInput = getEl("chatInput");
+  chatInput.value = "  Meine Frage zu B  ";
+  chatInput.dispatchEvent("input");
+
+  // 2. Complete Briefing A while Briefing B is open -> must NOT steal focus or clear chat draft.
+  await vm.runInContext('analyze("https://youtu.be/abcdefghijk", "", false)', ctx);
+  assert.equal(vm.runInContext("currentBriefing && currentBriefing.id", ctx), "briefing-b");
+  assert.equal(chatInput.value, "  Meine Frage zu B  ");
+
+  const toastContainer = getEl("toastContainer");
+  assert.equal(toastContainer.children.length, 1);
+  const toastCard = toastContainer.children[0];
+  const briefingAId = toastCard.dataset.briefingId;
+  assert.ok(briefingAId && briefingAId !== "briefing-b");
+  // Untrusted title must be set strictly via textContent, never innerHTML.
+  const titleNode = toastCard.children[0].children[1];
+  assert.equal(titleNode.textContent, "<img src=x onerror=alert(1)> Video A");
+  assert.equal(titleNode.innerHTML, "");
+
+  // 3. Clicking the toast opens Briefing A, removes toast, and isolates chat input.
+  toastCard.click();
+  assert.equal(vm.runInContext("currentBriefing && currentBriefing.id", ctx), briefingAId);
+  assert.equal(toastContainer.children.length, 0);
+  assert.equal(chatInput.value, "");
+
+  // 4. Switching back to B restores B's exact draft; re-rendering B preserves it.
+  vm.runInContext('openBriefing("briefing-b")', ctx);
+  assert.equal(chatInput.value, "  Meine Frage zu B  ");
+  vm.runInContext('openBriefing("briefing-b")', ctx);
+  assert.equal(chatInput.value, "  Meine Frage zu B  ");
+
+  // 5. Navigating home and back preserves B's draft.
+  vm.runInContext("showHome()", ctx);
+  assert.equal(vm.runInContext("currentBriefing", ctx), null);
+  vm.runInContext('openBriefing("briefing-b")', ctx);
+  assert.equal(chatInput.value, "  Meine Frage zu B  ");
+
+  // 6. External storage update must not wipe active #chatInput draft.
+  await sandbox.chrome.storage.local.set({
+    lmaa_briefings: [
+      ...storage.lmaa_briefings,
+      { id: "briefing-c", videoId: "12345678901", title: "C", channel: "KC", markdown: "# C", ts: 3000, messages: [] }
+    ]
+  });
+  assert.equal(chatInput.value, "  Meine Frage zu B  ");
+
+  // 7. Open modal on Home blocks auto-open and shows dismissible toast.
+  vm.runInContext("showHome()", ctx);
+  getEl("manageOverlay").classList.add("on");
+  await vm.runInContext('analyze("https://youtu.be/98765432109", "", false)', ctx);
+  assert.equal(vm.runInContext("currentBriefing", ctx), null);
+  assert.equal(toastContainer.children.length, 1);
+  const modalToast = toastContainer.children[0];
+  const modalBriefingId = modalToast.dataset.briefingId;
+  const closeBtn = modalToast.children[1];
+  assert.equal(closeBtn.getAttribute("aria-label"), "Benachrichtigung schließen");
+  closeBtn.click();
+  assert.equal(toastContainer.children.length, 0);
+  assert.equal(vm.runInContext("currentBriefing", ctx), null);
+
+  // 8. Manual open or delete removes matching toast and draft.
+  vm.runInContext(`showBriefingReadyToast(BRIEFINGS.find(b => b.id === ${JSON.stringify(modalBriefingId)}))`, ctx);
+  assert.equal(toastContainer.children.length, 1);
+  vm.runInContext(`openBriefing(${JSON.stringify(modalBriefingId)})`, ctx);
+  assert.equal(toastContainer.children.length, 0);
+
+  vm.runInContext('showBriefingReadyToast(BRIEFINGS.find(b => b.id === "briefing-b"))', ctx);
+  assert.equal(toastContainer.children.length, 1);
+  await vm.runInContext('deleteBriefing("briefing-b")', ctx);
+  assert.equal(toastContainer.children.length, 0);
+  assert.equal(vm.runInContext('LmaaCore.getChatDraft(chatDrafts, "briefing-b")', ctx), "");
+
+  // 9. Submitting chat clears only the submitted briefing's draft; switching mid-flight protects the other briefing's draft.
+  vm.runInContext(`openBriefing(${JSON.stringify(briefingAId)})`, ctx);
+  chatInput.value = "Frage zu A";
+  chatInput.dispatchEvent("input");
+  let releaseChatLock;
+  const originalLockRequest = sandbox.navigator.locks.request;
+  sandbox.navigator.locks.request = async (name, fn) => {
+    if (name === "lmaa-history") {
+      await new Promise(resolve => { releaseChatLock = resolve; });
+    }
+    return originalLockRequest(name, fn);
+  };
+  getEl("chatForm").dispatchEvent("submit");
+  // Switch to Briefing C while Briefing A's chat persistence is still awaiting the lock.
+  vm.runInContext('openBriefing("briefing-c")', ctx);
+  chatInput.value = "Entwurf in C bleibt erhalten";
+  chatInput.dispatchEvent("input");
+  releaseChatLock();
+  sandbox.navigator.locks.request = originalLockRequest;
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(vm.runInContext("currentBriefing && currentBriefing.id", ctx), "briefing-c");
+  assert.equal(chatInput.value, "Entwurf in C bleibt erhalten");
+  assert.equal(vm.runInContext(`LmaaCore.getChatDraft(chatDrafts, ${JSON.stringify(briefingAId)})`, ctx), "");
+
+  // 10. External removal via storage.onChanged removes associated toast and draft.
+  vm.runInContext(`showBriefingReadyToast(BRIEFINGS.find(b => b.id === ${JSON.stringify(briefingAId)}))`, ctx);
+  assert.equal(toastContainer.children.length, 1);
+  await sandbox.chrome.storage.local.set({
+    lmaa_briefings: storage.lmaa_briefings.filter(b => b.id !== briefingAId)
+  });
+  assert.equal(toastContainer.children.length, 0);
+
+  // 11. Clear Home without modal/focus/background still auto-opens without toast.
+  getEl("manageOverlay").classList.remove("on");
+  vm.runInContext("showHome()", ctx);
+  await vm.runInContext('analyze("https://youtu.be/zyxwvutsrqp", "", false)', ctx);
+  assert.equal(vm.runInContext("currentBriefing && currentBriefing.videoId", ctx), "zyxwvutsrqp");
+  assert.equal(toastContainer.children.length, 0);
+});

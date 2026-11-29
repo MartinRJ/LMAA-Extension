@@ -548,6 +548,42 @@
     return parts.join("\n").trim();
   }
 
+  function shouldAutoOpenCompletedBriefing(state) {
+    if (!state || typeof state !== "object") return false;
+    return !state.isBackground &&
+      !state.isPaused &&
+      !state.isFocusPanelOpen &&
+      !state.hasOpenBriefing &&
+      !state.hasOpenModal;
+  }
+
+  function isDraftStore(drafts) {
+    return Boolean(drafts) &&
+      typeof drafts.get === "function" &&
+      typeof drafts.set === "function" &&
+      typeof drafts.delete === "function";
+  }
+
+  function saveChatDraft(drafts, briefingId, text) {
+    if (!isDraftStore(drafts) || typeof briefingId !== "string" || !briefingId.trim()) return;
+    if (typeof text === "string" && text.trim().length > 0) {
+      drafts.set(briefingId, text);
+    } else {
+      drafts.delete(briefingId);
+    }
+  }
+
+  function getChatDraft(drafts, briefingId) {
+    if (!isDraftStore(drafts) || typeof briefingId !== "string" || !briefingId.trim()) return "";
+    const value = drafts.get(briefingId);
+    return typeof value === "string" ? value : "";
+  }
+
+  function clearChatDraft(drafts, briefingId) {
+    if (!isDraftStore(drafts) || typeof briefingId !== "string" || !briefingId.trim()) return;
+    drafts.delete(briefingId);
+  }
+
   return Object.freeze({
     EXACT_MODEL,
     DEFAULT_RAPIDAPI_ENDPOINT,
@@ -566,6 +602,10 @@
     renderInlineMarkdown,
     renderMarkdown,
     findNewestBriefing,
+    shouldAutoOpenCompletedBriefing,
+    saveChatDraft,
+    getChatDraft,
+    clearChatDraft,
     finalInstructions,
     buildBriefingInput,
     buildOpenAiRequest,
