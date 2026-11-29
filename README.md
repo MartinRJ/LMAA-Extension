@@ -6,9 +6,18 @@ Die Extension ist ein eigenständiger Browser-Port des Android-Projekts [MartinR
 
 ## Aktuell in 1.2.0
 
-- Unter **Historie → Titel oder Kanal suchen** filtert die Liste bei jedem Tastendruck. Ein Teil des Titels oder Kanalnamens genügt, unabhängig von Groß- und Kleinschreibung. Leere das Feld, um alle Briefings wieder anzuzeigen.
+- Unter **Historie → Titel oder Kanal suchen** filtert die Liste bei jedem Tastendruck nach Titel, Kanalname, Video-ID oder Kurz-URL (`?v=<videoId>`), unabhängig von Groß- und Kleinschreibung. Leere das Feld, um alle Briefings wieder anzuzeigen.
 - Der Briefing-Chat kann für aktuelle Fragen im Web recherchieren. Die Quellen erscheinen als anklickbare Links direkt in der Antwort und bleiben beim Verlaufstransfer erhalten. Das Briefing selbst wird aus dem Videomaterial erstellt.
 - Unter **Verwaltung → Verlauf importieren** siehst du, wie viele Briefings und Chatnachrichten neu hinzugekommen sind. Importierst du dieselbe Datei erneut, stehen beide Zähler auf null. Widersprechen sich bei gleicher Briefing-ID die Transkriptsprache oder der Anbieter, wird der gesamte Import abgebrochen.
+
+### UX- & Android-Paritäts-Erweiterungen (Stand 30. November 2026)
+
+- **Fokus-Schutz, klickbarer Toast rechts oben & Chat-Entwürfe pro Briefing (`lmaa-m9w`):** Fertige Briefings öffnen nur auf der freien Startseite direkt; ist ein anderes Briefing, ein Modal oder das Fokus-Panel offen, erscheint rechts oben ein klickbarer Toast (mit `✕` und automatischem Aufräumen), und getippte Chat-Entwürfe bleiben pro Briefing auch bei Wechseln erhalten.
+- **Robuste Metadaten & Leer-Kanal-Darstellung (`lmaa-3nh`):** oEmbed-`r.ok`-Prüfung, Innertube-`playerResponse`-Fallback bei HTTP 401/403 ohne zusätzliche Requests, Sicherheitsnetz `YouTube-Video (?v=<id>)` mit leerem Kanal, Überschreibschutz bestehender Metadaten und saubere Formatierung ohne leere Trenner.
+- **Titel & Kanal im Detail per Klick bearbeiten (`lmaa-6xb`):** Ein kompaktes Modal aktualisiert alle Briefings derselben `videoId` synchron (einschließlich offener Tabs) ohne Verlust des Chat-Entwurfs; bei leerem Kanal erscheint der klickbare Platzhalter „Kanal hinzufügen“.
+- **Kurz-URL `?v=<videoId>` & Laufend-Hinweis (`lmaa-242`):** `?v=<videoId>` wird in History-Karten, im Detail-Header und in der Live-Suche unterstützt; direkt am URL-Feld erscheint ein schlichter Hinweis, wenn für dieselbe Video-ID bereits eine Analyse läuft (im eigenen oder in einem anderen Tab).
+- **URL-Feld-Komfort (`lmaa-h4l`):** Ein „In YouTube öffnen“-Icon direkt im Eingabefeld öffnet die kanonische HTTPS-URL; eine platzneutrale asynchrone einzeilige Titel-/Kanal-Vorschau im Feld-Label nutzt erst einen History-Instant-Hit, dann einen 64er-LRU-Cache und zuletzt einen abbrechbaren Debounce.
+- **Markdown-Links mit balancierten Klammern (`lmaa-48s`):** Sichere Unterstützung für HTTPS-URLs mit Klammern im Pfad (z. B. Wikipedia-Links), ohne XSS-, Scheme- oder Code-Span-Grenzen aufzuweichen.
 
 ## Neu in 1.1.0
 
@@ -43,7 +52,7 @@ Die Extension ist ein eigenständiger Browser-Port des Android-Projekts [MartinR
   werden. Der Browser muss für eine laufende Anfrage geöffnet bleiben; nach
   Tab-Abbruch gibt es keine Zusage einer automatischen Hintergrundausführung.
 
-Vorhandene Historie bleibt beim Update erhalten. Die neue Berechtigung
+Vorhandene Historie bleibt beim Update erhalten. Die Berechtigung
 `unlimitedStorage` verhindert, dass gespeicherte Quellen/Chats am bisherigen
 10-MiB-Storage-Kontingent scheitern; sie gewährt keine zusätzlichen Netzwerkziele.
 Lokaler freier Speicher und die Importgrenzen bleiben maßgeblich.
@@ -52,17 +61,20 @@ Lokaler freier Speicher und die Importgrenzen bleiben maßgeblich.
 
 - YouTube-Links als `watch`, `youtu.be`, `shorts`, `live` und `embed` erkennen und auf eine validierte elfstellige Video-ID normalisieren
 - URL der aktiven YouTube-Seite beim Klick auf das Extension-Symbol automatisch übernehmen; andernfalls nach Bestätigung eine YouTube-URL aus der Zwischenablage direkt analysieren
-- Titel und Kanal über YouTube oEmbed laden
+- URL-Feld mit „In YouTube öffnen“-Icon (kanonische HTTPS-URL), platzneutraler asynchroner Titel-/Kanal-Vorschau im Feld-Label und Laufend-Hinweis bei bereits aktiver Analyse derselben Video-ID
+- Titel und Kanal über YouTube oEmbed (`r.ok`-geprüft) mit Innertube-`playerResponse`-Fallback bei HTTP 401/403 (ohne Extra-Requests), Überschreibschutz bestehender Metadaten und sauberer Darstellung auch bei leerem Kanal laden
+- Titel und Kanal im Detail per Klick im Modal bearbeiten und synchron über alle Briefings derselben Video-ID aktualisieren
 - Untertitel direkt über YouTubes Innertube-/Caption-Endpunkte abrufen
 - optionaler, frei konfigurierbarer RapidAPI-Provider mit den Modi:
   - `Aus`
   - `Nur als Fallback`
   - `RapidAPI bevorzugt`
 - Briefings direkt über die OpenAI Responses API mit exakt `gpt-5.6-sol` erzeugen
+- Fokus-Schutz bei fertigen Briefings: direktes Öffnen nur auf der freien Startseite, sonst klickbarer Toast rechts oben; getippte Chat-Entwürfe bleiben pro Briefing erhalten
 - eigene Briefing-Stile anlegen, auswählen und löschen
-- Briefings lokal in `chrome.storage.local` historisieren
+- Briefings lokal in `chrome.storage.local` historisieren und per Live-Suche nach Titel, Kanal, Video-ID oder `?v=<videoId>` filtern
 - vorhandene Briefings zur gleichen Video-ID erkennen und wahlweise öffnen oder neu erzeugen
-- Markdown mit Überschriften, Hervorhebungen, Listen, Blockquotes, Tabellen, horizontalen Linien, Inline-Code, Codeblöcken, KaTeX-Formeln und sicheren HTTPS-Links rendern
+- Markdown mit Überschriften, Hervorhebungen, Listen, Blockquotes, Tabellen, horizontalen Linien, Inline-Code, Codeblöcken, KaTeX-Formeln und sicheren HTTPS-Links (einschließlich balancierter Klammern im URL-Pfad) rendern
 - mit Browser-Zurück (einschließlich Zurück-Maustaste) von einem Briefing zur Hauptansicht wechseln
 - Briefings einschließlich Titel, Kanal und kanonischer YouTube-URL kopieren
 
@@ -114,6 +126,7 @@ Providerantworten werden nicht an ein providerspezifisches JSON-Schema gebunden.
 Die Erweiterung fordert nur die für den lokalen Workflow erforderlichen Berechtigungen an:
 
 - `storage`: Einstellungen, Stile und Historie lokal speichern
+- `unlimitedStorage`: vollständige Transkripte und Chatverläufe lokal ohne das 10-MiB-Standardkontingent speichern
 - `activeTab`: beim bewussten Klick auf das Extension-Symbol die URL des aktiven YouTube-Tabs übernehmen
 - `clipboardRead`: beim Öffnen optional eine enthaltene YouTube-URL erkennen (die Verwendung erfolgt erst nach Bestätigung)
 - YouTube-Hostzugriff: Metadaten, Playerdaten und Captions abrufen
@@ -138,22 +151,24 @@ Eingehende URLs, Metadaten, Transkripte, Suchergebnisse und Modell-Markdown gelt
 
 ## Entwicklung und Tests
 
-Die Kernlogik besitzt keine externen JavaScript-Abhängigkeiten. Mit installiertem Node.js können die synthetischen Contract-Tests ausgeführt werden:
+Die Kernlogik besitzt keine externen JavaScript-Abhängigkeiten. Mit installiertem Node.js können die synthetischen Unit-, Contract- und `node:vm`-DOM-Harness-Tests ausgeführt werden:
 
 ```powershell
-node --test *.test.cjs
+node --test lmaa-core.test.cjs lmaa-data.test.cjs
 ```
 
 Die Tests decken unter anderem folgende Verträge ab:
 
 - RapidAPI-Defaultprofil, Template-Ersetzung und Host-/Keygrenzen
-- YouTube-Innertube-Request und Caption-Auswahl
-- OpenAI Responses mit exakt `gpt-5.6-sol`, `store: false` und leerer Toolliste
-- sicheres Markdown für Tabellen, Blockquotes und HTTPS-Zeitmarkenlinks
-- Auswahl des neuesten Briefings bei Duplikaten
+- YouTube-Innertube-Request, Caption-Auswahl sowie oEmbed-/Innertube-Metadatenauflösung inkl. Überschreibschutz und Leer-Kanal-Formatierung
+- OpenAI Responses mit exakt `gpt-5.6-sol`, `store: false` und leerer Toolliste (Briefing) bzw. optionaler Websuche (Chat)
+- Fokus-Schutz, klickbarer Toast rechts oben und Chat-Entwürfe pro Briefing im `node:vm`-DOM-Harness
+- Metadaten-Bearbeitung pro `videoId`, Kurz-URL `?v=<videoId>` in Anzeige/Suche, Laufend-Hinweis sowie URL-Feld-Vorschau (History-Instant-Hit, LRU-Cache, Debounce)
+- sicheres Markdown für Tabellen, Blockquotes, HTTPS-Zeitmarkenlinks und HTTPS-Links mit balancierten Klammern
+- Verlaufsexport/-import im JSON-v1-Format, Chat-Budgetierung und Auswahl des neuesten Briefings bei Duplikaten
 - Manifest-Berechtigungen und die eng begrenzte Origin-Regel
 
-`scratch.js` enthält optionale Live-Smokes. Sie können echte Providerkosten oder RapidAPI-Kontingent verbrauchen und sollten nur bewusst mit separaten Testkeys verwendet werden. Die normalen Contract-Tests verwenden ausschließlich synthetische Werte.
+`scratch.js` enthält optionale Live-Smokes. Sie können echte Providerkosten oder RapidAPI-Kontingent verbrauchen und sollten nur bewusst mit separaten Testkeys verwendet werden. Die normalen Tests verwenden ausschließlich synthetische Werte.
 
 ## Projektstruktur
 
@@ -164,16 +179,18 @@ Die Tests decken unter anderem folgende Verträge ab:
 | `network-rules.json` | eng begrenzte Headerregel für YouTube Innertube |
 | `lmaa.html` | Benutzeroberfläche und Styles |
 | `lmaa.js` | UI, Speicherung und Analysepipeline |
-| `lmaa-core.js` | validierte Provider-, Markdown- und Promptverträge |
-| `lmaa-core.test.cjs` | synthetische Contract-Tests |
+| `lmaa-core.js` | validierte Provider-, Markdown-, UI-Policy- und Promptverträge |
+| `lmaa-data.js` | History-, Chat-Budget-, Metadaten- und JSON-v1-Transferlogik |
+| `lmaa-core.test.cjs` | synthetische Contract- und `node:vm`-DOM-Harness-Tests |
+| `lmaa-data.test.cjs` | synthetische Daten-, History-, Metadaten- und Transfer-Tests |
+| `docs/plan-toast-und-android-paritaet.md` | abgeschlossener Umsetzungsplan für Fokus-Schutz, Toast und Android-Parität |
 | `scratch.js` | optionale, kostenbewusste Live-Smokes |
 
 ## Verhältnis zum Hauptprojekt
 
 Das Android-Hauptprojekt befindet sich unter [github.com/MartinRJ/LMAA](https://github.com/MartinRJ/LMAA). Es bietet unter anderem die native Android-App mit Room-Historie, WorkManager-Wiederaufnahme und Keystore-/Tink-geschütztem BYOK-Speicher. Die Browserextension ist ein separater Port für den persönlichen Desktop-Workflow und kein Ersatz für diese Android-spezifischen Sicherheits- und Persistenzmechanismen.
 
-
-### Browser-Smoke mit synthetischen Providern
+## Browser-Smoke mit synthetischen Providern und Teststand
 
 `tests/browser-smoke.cjs` lädt die echte entpackte Extension in ein isoliertes
 Chromium-Profil. Er prüft frühe/späte gezielte Fragen, Stil-Snapshots, Zeitmarken,
@@ -194,4 +211,4 @@ Optional: `LMAA_CHROMIUM` setzt den Chromium-Pfad, `LMAA_TEST_WORK` das Verzeich
 für temporäre Profile, synthetischen Export und Screenshots. Standardmäßig liegt
 alles unter dem ignorierten `work/`. Der Test entfernt sein Browserprofil danach.
 
-Stand vom 8. November 2026 bestanden 22 Node-Tests und der Browsertest mit synthetischen Providerantworten. Der Browsertest prüft unter anderem die Live-Suche, das Leeren des Suchfelds und die Importmeldung bei einem Wiederimport. Der Transfer zwischen Extension und Android wurde im persönlichen Einsatz in beiden Richtungen bestätigt. Das gemeinsame Dateiformat ist im [Leitfaden für Verlauf und Chat](https://github.com/MartinRJ/LMAA/blob/main/docs/verlauf-und-chat.md) beschrieben.
+Stand vom 30. November 2026 bestehen **53 Node-Tests** (`node --test lmaa-core.test.cjs lmaa-data.test.cjs`, Unit-/Contract-Tests sowie `node:vm`-DOM-Harness); die sechs Erweiterungen vom 30. November 2026 wurden zusätzlich manuell in Chrome abgenommen. Playwright war am 30. November 2026 lokal nicht installiert; die letzte automatisierte Ausführung von `tests/browser-smoke.cjs` stammt vom 8. November 2026 (damals 22 Node-Tests plus Browser-Smoke mit synthetischen Providerantworten für u. a. Live-Suche, Leeren des Suchfelds und Importmeldung bei Wiederimport). Der Transfer zwischen Extension und Android wurde im persönlichen Einsatz in beiden Richtungen bestätigt. Das gemeinsame Dateiformat ist im [Leitfaden für Verlauf und Chat](https://github.com/MartinRJ/LMAA/blob/main/docs/verlauf-und-chat.md) beschrieben.

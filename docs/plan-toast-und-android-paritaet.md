@@ -1,8 +1,9 @@
 # Umsetzungsplan — LMAA-Extension: Fokus-Schutz, Toast rechts oben & Android-Parität
 
-- **Stand:** 2026-11-29 (Basis: `LMAA-Extension` `main` @ `d941471`, `23/23` Unit-Tests grün unter Node `v24.14.0`)
+- **Status:** **abgeschlossen (2026-11-30)**
+- **Basis & Abschluss-Stand:** Basis `LMAA-Extension` `main` @ `d941471` (`23/23` Unit-Tests) -> alle 6 Pakete umgesetzt in `12a2955`..`97beb18`, finaler Teststand **`53/53`** Tests grün (`node --test lmaa-core.test.cjs lmaa-data.test.cjs`, Unit-/Contract-Tests + `node:vm`-DOM-Harness) und manuelle Chrome-Abnahme aller 6 Erweiterungen durch den Nutzer erfolgt
 - **Ticket-Board:** LMAA Beads-Board (`http://127.0.0.1:3008`, Workspace `E:\Eigene Dateien\Eigene Projekte\LMAA\defect_tracker_setup\staged_workspace`, Label `extension`)
-- **Zweck:** Vollständige, chat-unabhängige Festschreibung aller Nutzerentscheidungen, Code-Befunde, Eingabeverträge und TDD-Schritte vor der Umsetzung.
+- **Zweck:** Vollständige, chat-unabhängige Festschreibung aller Nutzerentscheidungen, Code-Befunde, Eingabeverträge, TDD-Schritte und Abschlussnachweise.
 
 ---
 
@@ -19,18 +20,18 @@
 
 ---
 
-## 2. Ticket-Übersicht & empfohlene Umsetzungsreihenfolge
+## 2. Ticket-Übersicht & Umsetzungsstand
 
-Alle 6 Pakete sind sauber in 1-Task-Slices geschnitten und folgen strikt Funktionslevel-TDD (`RED -> GREEN -> REFACTOR`) mit `node --test lmaa-core.test.cjs lmaa-data.test.cjs` (und anschließendem Browser-Smoke-Check).
+Alle 6 Pakete wurden als 1-Task-Slices nach striktem Funktionslevel-TDD (`RED -> GREEN -> REFACTOR`) umgesetzt, mit `node --test lmaa-core.test.cjs lmaa-data.test.cjs` verifiziert und manuell in Chrome durch den Nutzer abgenommen.
 
-| Reihenfolge | Ticket | Prio | Typ | Scope / Kernänderungen | Berührte Dateien |
-|---:|---|---|---|---|---|
-| 1 | **`lmaa-m9w`** | P1 | `bug` | **Fokus-Schutz, Toast-Stack rechts oben & Chat-Entwürfe pro Briefing** | `lmaa-core.js`, `lmaa.html`, `lmaa.js`, `lmaa-core.test.cjs`, optional `tests/browser-smoke.cjs` |
-| 2 | **`lmaa-3nh`** | P2 | `bug` | **oEmbed-401-Fix (`r.ok`), Innertube-`playerResponse`-Fallback, Überschreibschutz & Leer-Kanal-Darstellung** *(Android-Parität `lmaa-o3w`)* | `lmaa-core.js`, `lmaa.js`, `lmaa-core.test.cjs`, `lmaa-data.test.cjs` |
-| 3 | **`lmaa-6xb`** | P2 | `feature` | **Titel & Kanal im Detail per Klick im Modal bearbeiten** *(Android-Parität `lmaa-8jz`)* | `lmaa-core.js`, `lmaa.html`, `lmaa.js`, `lmaa-core.test.cjs`, `lmaa-data.test.cjs` |
-| 4 | **`lmaa-242`** | P2 | `feature` | **Kurz-URL `?v=<videoId>` in History/Detail/Suche + KISS-Laufend-Hinweis am URL-Feld** *(Android-Parität `lmaa-m2f`, `lmaa-ncx`)* | `lmaa-core.js`, `lmaa.html`, `lmaa.js`, `lmaa-core.test.cjs` |
-| 5 | **`lmaa-h4l`** | P2 | `feature` | **URL-Feld: „In YouTube öffnen“-Icon & platzneutrale asynchrone Titel-/Kanal-Vorschau** *(Android-Parität `lmaa-fwx`)* | `lmaa-core.js`, `lmaa.html`, `lmaa.js`, `lmaa-core.test.cjs` |
-| 6 | **`lmaa-48s`** | P3 | `bug` | **Markdown-Links mit balancierten Klammern im URL-Pfad** *(Android-Parität `SafeMarkdown.kt:48`)* | `lmaa-core.js`, `lmaa-core.test.cjs` |
+| Reihenfolge | Ticket | Prio | Typ | Status | Commit | Scope / Kernänderungen | Berührte Dateien |
+|---:|---|---|---|---|---|---|---|
+| 1 | **`lmaa-m9w`** | P1 | `bug` | abgeschlossen (2026-11-30) | `12a2955` | **Fokus-Schutz, Toast-Stack rechts oben & Chat-Entwürfe pro Briefing** | `lmaa-core.js`, `lmaa.html`, `lmaa.js`, `lmaa-core.test.cjs` |
+| 2 | **`lmaa-3nh`** | P2 | `bug` | abgeschlossen (2026-11-30) | `fdc4179` | **oEmbed-401-Fix (`r.ok`), Innertube-`playerResponse`-Fallback, Überschreibschutz & Leer-Kanal-Darstellung** *(Android-Parität `lmaa-o3w`)* | `lmaa-core.js`, `lmaa.js`, `lmaa-core.test.cjs`, `lmaa-data.test.cjs` |
+| 3 | **`lmaa-6xb`** | P2 | `feature` | abgeschlossen (2026-11-30) | `2c6772b` | **Titel & Kanal im Detail per Klick im Modal bearbeiten** *(Android-Parität `lmaa-8jz`)* | `lmaa-core.js`, `lmaa.html`, `lmaa.js`, `lmaa-core.test.cjs`, `lmaa-data.test.cjs` |
+| 4 | **`lmaa-242`** | P2 | `feature` | abgeschlossen (2026-11-30) | `7061c59` | **Kurz-URL `?v=<videoId>` in History/Detail/Suche + KISS-Laufend-Hinweis am URL-Feld** *(Android-Parität `lmaa-m2f`, `lmaa-ncx`)* | `lmaa-core.js`, `lmaa.html`, `lmaa.js`, `lmaa-core.test.cjs` |
+| 5 | **`lmaa-h4l`** | P2 | `feature` | abgeschlossen (2026-11-30) | `e088fe5` | **URL-Feld: „In YouTube öffnen“-Icon & platzneutrale asynchrone Titel-/Kanal-Vorschau** *(Android-Parität `lmaa-fwx`)* | `lmaa-core.js`, `lmaa.html`, `lmaa.js`, `lmaa-core.test.cjs` |
+| 6 | **`lmaa-48s`** | P3 | `bug` | abgeschlossen (2026-11-30) | `97beb18` | **Markdown-Links mit balancierten Klammern im URL-Pfad** *(Android-Parität `SafeMarkdown.kt:48`)* | `lmaa-core.js`, `lmaa-core.test.cjs` |
 
 ---
 
@@ -82,9 +83,9 @@ Alle 6 Pakete sind sauber in 1-Task-Slices geschnitten und folgen strikt Funktio
 
 ---
 
-## 4. Verifikations- & Prozess-Checkliste pro Umsetzungspaket
+## 4. Verifikations- & Abschlussnachweis (2026-11-30)
 
-1. **Strikte TDD (`RED -> GREEN -> REFACTOR`):** Pure Logik zuerst in `lmaa-core.js` / `lmaa-data.js` mit fehlschlagenden Tests in `lmaa-core.test.cjs` / `lmaa-data.test.cjs` absichern (`node --test lmaa-core.test.cjs lmaa-data.test.cjs`).
-2. **Kein Secret-Leak, keine neuen npm-Dependencies (`0` externe Pakete), `UTF-8` ohne BOM, `LF`-only.**
-3. **Browser-Smoke (`tests/browser-smoke.cjs`):** Falls Playwright verfügbar, E2E-Abdeckung (insb. für `lmaa-m9w` Toast + Chat-Draft-Erhalt) mitlaufen lassen; ansonsten klar als manuelle Chrome-Abnahme ausweisen.
-4. **Kleine, saubere Commits je Ticket** in `LMAA-Extension` (ohne ungefragten Push) + Status-Update im LMAA-Beads-Board.
+1. **Strikte TDD (`RED -> GREEN -> REFACTOR`) erfüllt:** Alle 6 Pakete wurden in separaten, sauberen Commits (`12a2955`, `fdc4179`, `2c6772b`, `7061c59`, `e088fe5`, `97beb18`) umgesetzt; `node --test lmaa-core.test.cjs lmaa-data.test.cjs` schließt mit **`53/53`** bestandenen Tests (Unit-/Contract-Tests + `node:vm`-DOM-Harness) grün ab.
+2. **Hygiene & Sicherheit erfüllt:** Keine neuen npm-Dependencies (`0` externe Pakete), keine Secret-Leaks, alle Dateien in `UTF-8` ohne BOM und `LF`-only.
+3. **Chrome-Abnahme erfolgt:** Alle 6 Erweiterungen wurden vom Nutzer manuell in Chrome erfolgreich geprüft. `tests/browser-smoke.cjs` wurde am 30. November 2026 nicht erneut ausgeführt, da Playwright lokal nicht installiert war (letzter Playwright-Nachweis: 8. November 2026).
+4. **Repository-Status:** Alle Commits liegen lokal auf `main` (kein ungefragter Push); Ticket-Status wird im LMAA-Beads-Board nachgeführt.
