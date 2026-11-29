@@ -276,10 +276,104 @@
     try {
       const url = new URL(value);
       if (url.protocol !== "https:") return null;
+      if (!url.hostname || /["'<>\\]/.test(url.hostname)) return null;
       return url.toString();
     } catch (_) {
       return null;
     }
+  }
+
+  function replaceMarkdownLinks(source, token) {
+    let out = "";
+    let i = 0;
+    const len = source.length;
+    while (i < len) {
+      if (source[i] !== "[") {
+        const nextBracket = source.indexOf("[", i);
+        if (nextBracket === -1) {
+          out += source.slice(i);
+          break;
+        }
+        out += source.slice(i, nextBracket);
+        i = nextBracket;
+      }
+
+      let labelEnd = -1;
+      let j = i + 1;
+      while (j < len) {
+        const ch = source[j];
+        if (ch === "]") {
+          labelEnd = j;
+          break;
+        }
+        if (ch === "\n" || ch === "[") {
+          break;
+        }
+        j += 1;
+      }
+
+      if (labelEnd === -1) {
+        const nextIndex = j === len ? len : (source[j] === "[" ? j : j + 1);
+        out += source.slice(i, nextIndex);
+        i = nextIndex;
+        continue;
+      }
+
+      const label = source.slice(i + 1, labelEnd);
+      if (!label || source[labelEnd + 1] !== "(") {
+        out += source.slice(i, labelEnd + 1);
+        i = labelEnd + 1;
+        continue;
+      }
+
+      const urlStart = labelEnd + 2;
+      if (source.slice(urlStart, urlStart + 8).toLowerCase() !== "https://") {
+        out += source.slice(i, urlStart);
+        i = urlStart;
+        continue;
+      }
+
+      let k = urlStart;
+      let depth = 0;
+      let closeParen = -1;
+      while (k < len) {
+        const ch = source[k];
+        const code = ch.charCodeAt(0);
+        if (ch === "(") {
+          depth += 1;
+        } else if (ch === ")") {
+          if (depth === 0) {
+            closeParen = k;
+            break;
+          }
+          depth -= 1;
+        } else if (code <= 0x20 || code === 0x7f || /\s/.test(ch) || ch === "\uE000" || ch === "\uE001") {
+          break;
+        }
+        k += 1;
+      }
+
+      if (closeParen === -1) {
+        out += source.slice(i, k);
+        i = k;
+        continue;
+      }
+
+      const rawHref = source.slice(urlStart, closeParen);
+      const safeHref = safeHttpsHref(rawHref);
+      if (!safeHref) {
+        out += source.slice(i, closeParen + 1);
+        i = closeParen + 1;
+        continue;
+      }
+
+      out += token(
+        '<a href="' + escapeHtml(safeHref) + '" target="_blank" rel="noopener noreferrer">' +
+        escapeHtml(label) + "</a>"
+      );
+      i = closeParen + 1;
+    }
+    return out;
   }
 
   function renderInlineMarkdown(value, videoId) {
@@ -293,14 +387,7 @@
     source = source.replace(/\\\((.+?)\\\)/g, (_, formula) => token(
       '<span class="math-inline" data-tex="' + escapeHtml(formula.trim()) + '"></span>'
     ));
-    source = source.replace(/\[([^\]\n]+)\]\((https:\/\/[^\s)]+)\)/g, (match, label, href) => {
-      const safeHref = safeHttpsHref(href);
-      if (!safeHref) return match;
-      return token(
-        '<a href="' + escapeHtml(safeHref) + '" target="_blank" rel="noopener noreferrer">' +
-        escapeHtml(label) + "</a>"
-      );
-    });
+    source = replaceMarkdownLinks(source, token);
     if (videoId) {
       requireVideoId(videoId);
       source = source.replace(/(^|[^\w:])(\[?(?:\d{1,3}:)?\d{1,2}:[0-5]\d\]?)(?![\w:])/g, (match, before, label) => {

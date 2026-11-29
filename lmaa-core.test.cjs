@@ -2829,3 +2829,159 @@ test("lmaa.js toggles YouTube open icon and resolves URL previews via history, L
   assert.equal(label.textContent, "Innertube Titel · Innertube Kanal");
   assert.equal(oembedCalls.length, 5);
 });
+
+test("Markdown links support balanced parentheses in HTTPS URLs across contexts (lmaa-48s)", () => {
+  // Single balanced parenthesis pair (Wikipedia) without stray trailing ')'
+  assert.equal(
+    Core.renderInlineMarkdown("[Python](https://en.wikipedia.org/wiki/Python_(programming_language))"),
+    '<a href="https://en.wikipedia.org/wiki/Python_(programming_language)" target="_blank" rel="noopener noreferrer">Python</a>'
+  );
+
+  // Nested and multiple balanced parenthesis pairs; underscores inside URL must not become <em>
+  assert.equal(
+    Core.renderInlineMarkdown("[Test](https://example.com/a_(b_(c))_(d))"),
+    '<a href="https://example.com/a_(b_(c))_(d)" target="_blank" rel="noopener noreferrer">Test</a>'
+  );
+
+  // Link inside surrounding sentence parentheses keeps closing sentence ')' outside </a>
+  assert.equal(
+    Core.renderInlineMarkdown("(siehe [Wiki](https://de.wikipedia.org/wiki/Beispiel_(Begriff)))"),
+    '(siehe <a href="https://de.wikipedia.org/wiki/Beispiel_(Begriff)" target="_blank" rel="noopener noreferrer">Wiki</a>)'
+  );
+
+  // Two links with parentheses on the same line
+  assert.equal(
+    Core.renderInlineMarkdown("[A](https://example.com/a_(1)) und [B](https://example.com/b_(2))"),
+    '<a href="https://example.com/a_(1)" target="_blank" rel="noopener noreferrer">A</a> und ' +
+      '<a href="https://example.com/b_(2)" target="_blank" rel="noopener noreferrer">B</a>'
+  );
+
+  // Link inside surrounding square brackets
+  assert.equal(
+    Core.renderInlineMarkdown("[Hinweis: [Wiki](https://en.wikipedia.org/wiki/Python_(programming_language))]"),
+    '[Hinweis: <a href="https://en.wikipedia.org/wiki/Python_(programming_language)" target="_blank" rel="noopener noreferrer">Wiki</a>]'
+  );
+
+  // Web-source citation links: both direct balanced parens and citedText() output
+  assert.equal(
+    Core.renderInlineMarkdown("[Quelle: en.wikipedia.org](https://en.wikipedia.org/wiki/Python_(programming_language))"),
+    '<a href="https://en.wikipedia.org/wiki/Python_(programming_language)" target="_blank" rel="noopener noreferrer">Quelle: en.wikipedia.org</a>'
+  );
+  const citedMarkdown = Core.extractOpenAiOutputText({
+    output: [{
+      type: "message",
+      content: [{
+        type: "output_text",
+        text: "Fakt.",
+        annotations: [{
+          type: "url_citation",
+          end_index: 5,
+          url: "https://en.wikipedia.org/wiki/Python_(programming_language)"
+        }]
+      }]
+    }]
+  }, true);
+  assert.equal(
+    Core.renderInlineMarkdown(citedMarkdown),
+    'Fakt. <a href="https://en.wikipedia.org/wiki/Python_%28programming_language%29" target="_blank" rel="noopener noreferrer">Quelle: en.wikipedia.org</a>'
+  );
+
+  // Combined with videoId timestamp auto-linking: URL timestamps stay intact, plain timestamps link
+  const withVideoId = Core.renderInlineMarkdown(
+    "[Zeit](https://example.com/clip_(01:23)) ab 01:23",
+    "NmHhXoTckcM"
+  );
+  assert.equal(
+    withVideoId,
+    '<a href="https://example.com/clip_(01:23)" target="_blank" rel="noopener noreferrer">Zeit</a> ab ' +
+      '<a href="https://www.youtube.com/watch?v=NmHhXoTckcM&amp;t=83s" target="_blank" rel="noopener noreferrer">01:23</a>'
+  );
+
+  // Block-level Markdown rendering (paragraph, list, table)
+  const blockHtml = Core.renderMarkdown(
+    "- [Python](https://en.wikipedia.org/wiki/Python_(programming_language))\n\n" +
+    "| Thema | Link |\n| --- | --- |\n| Lang | (siehe [Wiki](https://de.wikipedia.org/wiki/Beispiel_(Begriff))) |"
+  );
+  assert.match(
+    blockHtml,
+    /<li><a href="https:\/\/en\.wikipedia\.org\/wiki\/Python_\(programming_language\)" target="_blank" rel="noopener noreferrer">Python<\/a><\/li>/
+  );
+  assert.match(
+    blockHtml,
+    /\(siehe <a href="https:\/\/de\.wikipedia\.org\/wiki\/Beispiel_\(Begriff\)" target="_blank" rel="noopener noreferrer">Wiki<\/a>\)/
+  );
+});
+
+test("Markdown link parser rejects unbalanced parens, unsafe schemes, XSS, code spans and ReDoS (lmaa-48s)", () => {
+  // Unbalanced opening parenthesis: must not produce truncated/broken <a>
+  const unbalanced = Core.renderInlineMarkdown("[Kaputt](https://example.com/a_(b)");
+  assert.equal(unbalanced.includes("<a"), false);
+  assert.equal(unbalanced, "[Kaputt](https://example.com/a_(b)");
+
+  // Unbalanced link followed by a valid link on the same line: valid link still renders
+  const mixed = Core.renderInlineMarkdown("[Kaputt](https://example.com/a_(b) [OK](https://example.com/ok_(1))");
+  assert.equal(
+    mixed,
+    '[Kaputt](https://example.com/a_(b) <a href="https://example.com/ok_(1)" target="_blank" rel="noopener noreferrer">OK</a>'
+  );
+
+  // Unsafe schemes remain strictly blocked
+  for (const unsafe of [
+    "[x](javascript:alert(1))",
+    "[x](javascript:alert(foo(1)))",
+    "[x](data:text/html,<script>alert(1)</script>)",
+    "[x](http://example.com/a_(b))",
+    "[x](https://)",
+    '[x](https://bad"host/a_(b))'
+  ]) {
+    const html = Core.renderInlineMarkdown(unsafe);
+    assert.equal(html.includes("<a"), false, "expected no <a> for " + unsafe);
+    assert.equal(html.includes("<script>"), false, "expected escaped script for " + unsafe);
+  }
+
+  // XSS payloads in link text and URL are cleanly HTML-escaped without double-escaping '&'
+  const escapedLabelAndQuery = Core.renderInlineMarkdown(
+    '[<img src=x onerror=alert(1)> & "a" \'b\'](https://example.com/a_(b)?x=1&y=2)'
+  );
+  assert.equal(
+    escapedLabelAndQuery,
+    '<a href="https://example.com/a_(b)?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">' +
+      "&lt;img src=x onerror=alert(1)&gt; &amp; &quot;a&quot; &#39;b&#39;</a>"
+  );
+  assert.equal(escapedLabelAndQuery.includes("&amp;amp;"), false);
+
+  const escapedUrlPayload = Core.renderInlineMarkdown(
+    '[XSS](https://example.com/a_(b)?q="><script>alert(1)</script>&z=\'1\')'
+  );
+  assert.equal(escapedUrlPayload.includes("<script>"), false);
+  assert.equal(escapedUrlPayload.includes("&amp;amp;"), false);
+  assert.match(escapedUrlPayload, /^<a href="https:\/\/example\.com\/a_\(b\)\?q=[^"]+" target="_blank" rel="noopener noreferrer">XSS<\/a>$/);
+
+  // Whitespace in URL aborts link (prevents attribute breakout attempts)
+  const attrBreakout = Core.renderInlineMarkdown('[XSS](https://example.com/a_(b)" onclick="alert(1))');
+  assert.equal(attrBreakout.includes("<a"), false);
+  assert.equal(attrBreakout.includes("&quot;"), true);
+
+  // Inline code-span protection: markdown link inside backticks stays literal <code>
+  assert.equal(
+    Core.renderInlineMarkdown("`[Wiki](https://en.wikipedia.org/wiki/Python_(programming_language))`"),
+    "<code>[Wiki](https://en.wikipedia.org/wiki/Python_(programming_language))</code>"
+  );
+  const codeInUrl = Core.renderInlineMarkdown("[x](https://example.com/`code`)");
+  assert.equal(codeInUrl.includes("<a"), false);
+  assert.equal(codeInUrl.includes("<code>code</code>"), true);
+
+  // Linear-time / non-ReDoS behavior on pathological inputs
+  const start = Date.now();
+  const pathologicalInputs = [
+    "[Kaputt](https://example.com/" + "(".repeat(20000),
+    "[".repeat(20000) + "](https://example.com/a_(b))",
+    "[a](https://example.com/a_(b ".repeat(5000)
+  ];
+  for (const input of pathologicalInputs) {
+    const out = Core.renderInlineMarkdown(input);
+    assert.equal(typeof out, "string");
+    assert.equal(out.includes("<a"), false);
+  }
+  assert.ok(Date.now() - start < 500, "link parser should run in linear time");
+});
