@@ -2273,3 +2273,559 @@ test("lmaa.js displays and searches short video URLs and shows KISS running-job 
   assert.equal(hint.hidden, true);
   assert.equal(ytUrl.value, cancelUrl);
 });
+
+test("canonicalYoutubeUrl returns canonical HTTPS URL only for valid 11-char video IDs", () => {
+  assert.equal(Core.canonicalYoutubeUrl("NmHhXoTckcM"), "https://www.youtube.com/watch?v=NmHhXoTckcM");
+  assert.equal(Core.canonicalYoutubeUrl("aB09_-xYz12"), "https://www.youtube.com/watch?v=aB09_-xYz12");
+  for (const invalid of [
+    "", "   ", "short", "tooLong12345", "NmHhXoTckc!", " NmHhXoTckcM",
+    "javascript:alert(1)", null, undefined, 12345678901, {}, []
+  ]) {
+    assert.equal(Core.canonicalYoutubeUrl(invalid), "");
+  }
+});
+
+test("findLocalVideoPreview picks newest non-fallback briefing title and sanitizes fields", () => {
+  const vid = "NmHhXoTckcM";
+  const briefings = [
+    { id: "old", videoId: vid, title: "Älterer Titel", channel: "Alter Kanal", ts: 100 },
+    { id: "real", videoId: vid, title: "  Echter\n\tTitel  ", channel: "  Echter\rKanal  ", ts: 200 },
+    { id: "fallback-new", videoId: vid, title: "YouTube-Video (?v=NmHhXoTckcM)", channel: "Ignorierter Kanal", ts: 300 },
+    { id: "legacy-new", videoId: vid, title: "Unbekannt", channel: "Unbekannt", ts: 400 },
+    { id: "other", videoId: "dQw4w9WgXcQ", title: "Anderes Video", channel: "", ts: 500 },
+    null
+  ];
+  assert.deepEqual(
+    Core.findLocalVideoPreview(briefings, vid),
+    { title: "Echter Titel", channel: "Echter Kanal" }
+  );
+  assert.deepEqual(
+    Core.findLocalVideoPreview(briefings, "dQw4w9WgXcQ"),
+    { title: "Anderes Video", channel: "" }
+  );
+  assert.equal(
+    Core.findLocalVideoPreview([
+      { id: "f1", videoId: "abcdefghijk", title: "YouTube-Video (?v=abcdefghijk)", channel: "Kanal", ts: 10 },
+      { id: "f2", videoId: "abcdefghijk", title: "   ", channel: "Kanal", ts: 20 }
+    ], "abcdefghijk"),
+    null
+  );
+  assert.equal(Core.findLocalVideoPreview(briefings, "missing1234"), null);
+  assert.equal(Core.findLocalVideoPreview(briefings, "bad"), null);
+  assert.equal(Core.findLocalVideoPreview(null, vid), null);
+});
+
+test("formatVideoPreviewLabel formats title and optional channel or returns fallback", () => {
+  const fallback = "YouTube-Link (Direkteingabe):";
+  assert.equal(
+    Core.formatVideoPreviewLabel({ title: "Mein Video", channel: "Mein Kanal" }, fallback),
+    "Mein Video · Mein Kanal"
+  );
+  assert.equal(
+    Core.formatVideoPreviewLabel({ title: "  Mein\nVideo  ", channel: "  Mein\tKanal  " }, fallback),
+    "Mein Video · Mein Kanal"
+  );
+  assert.equal(
+    Core.formatVideoPreviewLabel({ title: "Nur Titel", channel: "" }, fallback),
+    "Nur Titel"
+  );
+  assert.equal(
+    Core.formatVideoPreviewLabel({ title: "Nur Titel", channel: "   " }, fallback),
+    "Nur Titel"
+  );
+  assert.equal(
+    Core.formatVideoPreviewLabel({ title: "Nur Titel" }, fallback),
+    "Nur Titel"
+  );
+  for (const empty of [null, undefined, {}, { title: "", channel: "Kanal" }, { title: "   \n ", channel: "Kanal" }]) {
+    assert.equal(Core.formatVideoPreviewLabel(empty, fallback), fallback);
+  }
+});
+
+test("preview LRU cache helpers enforce eviction order, negative hits and cross-realm Map support", () => {
+  const vm = require("node:vm");
+  const cache = vm.runInNewContext("new Map()");
+
+  // Miss returns undefined
+  assert.equal(Core.getPreviewCacheEntry(cache, "vid00000001"), undefined);
+
+  // Set 2 entries with maxSize = 2
+  Core.setPreviewCacheEntry(cache, "vid00000001", { title: "Eins", channel: "K1" }, 2);
+  Core.setPreviewCacheEntry(cache, "vid00000002", null, 2);
+
+  // Negative hit returns null (distinct from undefined) and refreshes LRU recency
+  assert.deepEqual(Core.getPreviewCacheEntry(cache, "vid00000001"), { title: "Eins", channel: "K1" });
+  // Now vid00000002 is oldest, vid00000001 is newest
+  Core.setPreviewCacheEntry(cache, "vid00000003", { title: "Drei", channel: "" }, 2);
+  assert.equal(cache.size, 2);
+  assert.equal(Core.getPreviewCacheEntry(cache, "vid00000002"), undefined);
+  assert.deepEqual(Core.getPreviewCacheEntry(cache, "vid00000001"), { title: "Eins", channel: "K1" });
+  assert.deepEqual(Core.getPreviewCacheEntry(cache, "vid00000003"), { title: "Drei", channel: "" });
+
+  // Negative cache hit survives while within capacity
+  Core.setPreviewCacheEntry(cache, "vid00000004", null, 2);
+  assert.equal(Core.getPreviewCacheEntry(cache, "vid00000004"), null);
+  assert.equal(Core.getPreviewCacheEntry(cache, "vid00000001"), undefined);
+
+  // Default maxSize = 64
+  const bigCache = new Map();
+  for (let i = 0; i < 65; i++) {
+    const id = "id" + String(i).padStart(9, "0");
+    Core.setPreviewCacheEntry(bigCache, id, { title: "T" + i, channel: "" });
+  }
+  assert.equal(bigCache.size, 64);
+  assert.equal(Core.getPreviewCacheEntry(bigCache, "id000000000"), undefined);
+  assert.deepEqual(Core.getPreviewCacheEntry(bigCache, "id000000001"), { title: "T1", channel: "" });
+  assert.deepEqual(Core.getPreviewCacheEntry(bigCache, "id000000064"), { title: "T64", channel: "" });
+
+  // Invalid inputs are safely ignored
+  assert.equal(Core.getPreviewCacheEntry(null, "vid00000001"), undefined);
+  assert.equal(Core.getPreviewCacheEntry({}, "vid00000001"), undefined);
+  assert.equal(Core.getPreviewCacheEntry(cache, "invalid"), undefined);
+  assert.doesNotThrow(() => Core.setPreviewCacheEntry(null, "vid00000001", { title: "X", channel: "" }));
+  assert.doesNotThrow(() => Core.setPreviewCacheEntry(cache, "invalid", { title: "X", channel: "" }));
+});
+
+test("UI defines space-neutral #ytUrlLabel preview slot and #ytUrlOpenLink inside input wrapper", () => {
+  const html = fs.readFileSync(__dirname + "/lmaa.html", "utf8");
+  assert.match(html, /id="ytUrlLabel"[^>]*for="ytUrl"/);
+  assert.match(html, /class="url-input-wrap"/);
+  assert.match(
+    html,
+    /<a[^>]*id="ytUrlOpenLink"[^>]*class="url-open-btn"[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*hidden[^>]*title="In YouTube öffnen"[^>]*aria-label="Video in YouTube öffnen"/
+  );
+  assert.match(html, /id="ytUrlOpenLink"[\s\S]*?<svg[\s\S]*?<\/svg>[\s\S]*?<\/a>/);
+  assert.match(html, /\.url-preview-label\s*\{[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis[^}]*white-space:\s*nowrap/);
+
+  const source = fs.readFileSync(__dirname + "/lmaa.js", "utf8");
+  assert.match(source, /CORE\.canonicalYoutubeUrl\s*\(/);
+  assert.match(source, /CORE\.findLocalVideoPreview\s*\(/);
+  assert.match(source, /CORE\.formatVideoPreviewLabel\s*\(/);
+  assert.match(source, /CORE\.getPreviewCacheEntry\s*\(/);
+  assert.match(source, /CORE\.setPreviewCacheEntry\s*\(/);
+  assert.match(source, /function\s+updateUrlInputEnhancements\s*\(/);
+  assert.match(source, /function\s+scheduleUrlPreview\s*\(/);
+});
+
+test("lmaa.js toggles YouTube open icon and resolves URL previews via history, LRU cache, debounced oEmbed and abort protection", async () => {
+  const vm = require("node:vm");
+  const Data = require("./lmaa-data.js");
+
+  class FakeElement {
+    constructor(tagName = "div", id = "") {
+      this.tagName = tagName.toUpperCase();
+      this.id = id;
+      this.value = "";
+      this.textContent = "";
+      this.innerHTML = "";
+      this.hidden = false;
+      this.disabled = false;
+      this.title = "";
+      this.href = "";
+      this.style = {};
+      this.dataset = {};
+      this.attributes = {};
+      this.children = [];
+      this.parentNode = null;
+      this._listeners = new Map();
+      this._classes = new Set();
+      this.classList = {
+        add: (...names) => names.forEach(n => this._classes.add(n)),
+        remove: (...names) => names.forEach(n => this._classes.delete(n)),
+        contains: name => this._classes.has(name)
+      };
+    }
+    set className(value) {
+      this._classes = new Set(String(value || "").split(/\s+/).filter(Boolean));
+    }
+    get className() {
+      return Array.from(this._classes).join(" ");
+    }
+    setAttribute(name, value) {
+      this.attributes[name] = String(value);
+      if (name === "title") this.title = String(value);
+      if (name === "href") this.href = String(value);
+    }
+    removeAttribute(name) {
+      delete this.attributes[name];
+      if (name === "title") this.title = "";
+      if (name === "href") this.href = "";
+    }
+    hasAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(this.attributes, name);
+    }
+    getAttribute(name) { return this.attributes[name] ?? null; }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    dispatchEvent(type, extra = {}) {
+      let stopped = false;
+      const event = {
+        type,
+        target: this,
+        preventDefault() {},
+        stopPropagation() { stopped = true; },
+        ...extra
+      };
+      let node = this;
+      while (node) {
+        for (const fn of node._listeners.get(type) || []) fn(event);
+        if (stopped) break;
+        node = node.parentNode;
+      }
+    }
+    append(...nodes) {
+      for (const child of nodes) {
+        child.parentNode = this;
+        this.children.push(child);
+      }
+    }
+    replaceChildren(...nodes) {
+      this.children.forEach(c => { c.parentNode = null; });
+      this.children = [];
+      this.append(...nodes);
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+    querySelectorAll() { return []; }
+    focus() {}
+    select() {}
+    click() { this.dispatchEvent("click"); }
+  }
+
+  const elements = new Map();
+  const getEl = id => {
+    if (!elements.has(id)) elements.set(id, new FakeElement("div", id));
+    return elements.get(id);
+  };
+  for (const id of [
+    "view-home", "view-detail", "ytUrlLabel", "ytUrl", "ytUrlOpenLink", "urlRunningHint",
+    "activeStyleLabel", "analyzeBtn", "focusedBtn", "cancelAnalysisBtn", "focusPanel",
+    "focusInput", "focusSubmit", "focusCancel", "recoveryActions", "statusLog",
+    "historySearch", "historyList", "backBtn", "detailTitle", "detailMeta", "detailContent",
+    "copyBtn", "shareBtn", "regenerateBtn", "deleteBtn", "chatMessages", "chatForm",
+    "chatInput", "chatSend", "chatRetry", "chatStatus", "manageBtn", "manageOverlay",
+    "manageClose", "cfgOpenai", "deleteOpenaiKey", "cfgModel", "cfgStyleSelect",
+    "btnNewStyle", "btnDeleteStyle", "cfgStyleName", "cfgStyleLanguage", "cfgStylePrompt",
+    "cfgRapidapiMode", "cfgRapidapiKey", "deleteRapidapiKey", "rapidapiUsage",
+    "cfgRapidapiEndpoint", "cfgRapidapiMethod", "cfgRapidapiHeaders", "cfgRapidapiBody",
+    "cfgRapidapiTimeout", "cfgRapidapiLimit", "cfgRapidapiCodes", "cfgCurl", "importCurl",
+    "rapidapiDefaults", "cfgSave", "exportHistory", "importHistory", "transferStatus",
+    "wipeBtn", "duplicateOverlay", "duplicateOpenLink", "duplicateCancelBtn",
+    "duplicateNewBtn", "editMetaOverlay", "editMetaHeading", "editMetaLabel",
+    "editMetaInput", "editMetaCancelBtn", "editMetaSaveBtn", "toastContainer"
+  ]) getEl(id);
+  getEl("ytUrlLabel").textContent = "YouTube-Link (Direkteingabe):";
+  getEl("ytUrlOpenLink").hidden = true;
+  getEl("urlRunningHint").hidden = true;
+  getEl("focusPanel").hidden = true;
+  getEl("cancelAnalysisBtn").hidden = true;
+  getEl("statusLog").style.display = "none";
+  getEl("manageOverlay").className = "overlay";
+  getEl("duplicateOverlay").className = "overlay";
+  getEl("editMetaOverlay").className = "overlay";
+  getEl("editMetaOverlay").hidden = true;
+  getEl("view-detail").style.display = "none";
+
+  const storage = {
+    lmaa_settings: {
+      openaiKey: "synthetic-key",
+      model: "gpt-5.6-sol",
+      activeStyleId: "std",
+      styles: [{ id: "std", name: "Standard", prompt: "Standard", isBuiltIn: true }],
+      rapidapiMode: "off",
+      rapidapiKey: "",
+      rapidapiEndpoint: Core.DEFAULT_RAPIDAPI_ENDPOINT,
+      rapidapiMethod: "GET",
+      rapidapiHeaders:
+        "X-RapidAPI-Host: youtube-transcripts.p.rapidapi.com\n" +
+        "X-RapidAPI-Key: {{rapidapi_key}}\nAccept: application/json",
+      rapidapiBody: "",
+      rapidapiTimeoutMs: 30000,
+      rapidapiMaxBytes: 2000000,
+      rapidapiSuccessCodes: [200],
+      rapidapiUsage: { month: "2026-11", attempts: 0, successes: 0 }
+    },
+    lmaa_briefings: [
+      {
+        id: "b-known-real",
+        videoId: "NmHhXoTckcM",
+        title: "<b>Lokales Video</b>",
+        channel: "Lokaler Kanal",
+        markdown: "# Lokal",
+        ts: 1000,
+        model: "gpt-5.6-sol",
+        styleName: "Standard",
+        transcript: { content: "[00:00:01] Lokal", label: "TRANSKRIPT" },
+        messages: []
+      },
+      {
+        id: "b-known-fallback",
+        videoId: "NmHhXoTckcM",
+        title: "YouTube-Video (?v=NmHhXoTckcM)",
+        channel: "",
+        markdown: "# Fallback",
+        ts: 2000,
+        model: "gpt-5.6-sol",
+        styleName: "Standard",
+        transcript: { content: "[00:00:01] Fallback", label: "TRANSKRIPT" },
+        messages: []
+      }
+    ]
+  };
+  const storageListeners = [];
+  const oembedCalls = [];
+  const alerts = [];
+  let slowResolver = null;
+  let slowSignal = null;
+
+  const sandbox = {
+    LmaaCore: Core,
+    LmaaData: Data,
+    console,
+    setTimeout,
+    clearTimeout,
+    URL,
+    Blob,
+    TextDecoder,
+    AbortController,
+    AbortSignal,
+    structuredClone,
+    crypto: { randomUUID: () => "preview-uuid" },
+    alert: msg => alerts.push(msg),
+    confirm: () => true,
+    location: { href: "chrome-extension://test/lmaa.html", reload() {} },
+    history: { pushState() {}, replaceState() {}, back() {} },
+    addEventListener() {},
+    getComputedStyle: el => ({ display: !el.hidden && el.classList.contains("on") ? "flex" : "none" }),
+    document: {
+      getElementById: getEl,
+      createElement: tag => new FakeElement(tag),
+      querySelectorAll: selector => selector === ".overlay"
+        ? [getEl("manageOverlay"), getEl("duplicateOverlay"), getEl("editMetaOverlay")]
+        : []
+    },
+    navigator: {
+      locks: {
+        request: async (_name, fn) => fn(),
+        query: async () => ({ held: [] })
+      },
+      clipboard: { readText: async () => "" }
+    },
+    chrome: {
+      storage: {
+        local: {
+          get: async keys => {
+            if (keys === null || keys === undefined) return structuredClone(storage);
+            const list = Array.isArray(keys) ? keys : [keys];
+            const out = {};
+            for (const key of list) if (key in storage) out[key] = structuredClone(storage[key]);
+            return out;
+          },
+          set: async obj => {
+            const changes = {};
+            for (const [k, v] of Object.entries(obj)) {
+              changes[k] = { oldValue: structuredClone(storage[k]), newValue: structuredClone(v) };
+              storage[k] = structuredClone(v);
+            }
+            for (const fn of storageListeners) fn(changes, "local");
+          },
+          remove: async key => { delete storage[key]; },
+          clear: cb => { cb && cb(); }
+        },
+        onChanged: { addListener: fn => storageListeners.push(fn) }
+      }
+    },
+    fetch: async (url, options = {}) => {
+      const s = String(url);
+      if (s.includes("/oembed")) {
+        const videoUrl = new URL(s).searchParams.get("url") || "";
+        const vid = Core.extractVideoId(videoUrl);
+        oembedCalls.push({ vid, signal: options.signal || null });
+
+        if (vid === "abcdefghijk") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ title: "<script>alert(1)</script> Remote Video", author_name: "Remote Kanal" })
+          };
+        }
+        if (vid === "err401video") {
+          return {
+            ok: false,
+            status: 401,
+            json: async () => ({ error: "Unauthorized" })
+          };
+        }
+        if (vid === "slowVideo01") {
+          slowSignal = options.signal || null;
+          await new Promise(resolve => { slowResolver = resolve; });
+          // Deliberately resolve even after abort to test late-response race protection!
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ title: "Verspäteter Titel", author_name: "Verspäteter Kanal" })
+          };
+        }
+        if (vid === "fastVideo02") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ title: "Neues Video", author_name: "Neuer Kanal" })
+          };
+        }
+      }
+      throw new Error("Unexpected fetch: " + s);
+    }
+  };
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(__dirname + "/lmaa.js", "utf8"), ctx, { filename: "lmaa.js" });
+  await new Promise(resolve => setTimeout(resolve, 25));
+
+  const ytUrl = getEl("ytUrl");
+  const openLink = getEl("ytUrlOpenLink");
+  const label = getEl("ytUrlLabel");
+  const defaultLabel = "YouTube-Link (Direkteingabe):";
+
+  // 1. Empty / invalid URL -> open icon hidden without href, standard label intact
+  assert.equal(openLink.hidden, true);
+  assert.equal(openLink.hasAttribute("href"), false);
+  assert.equal(label.textContent, defaultLabel);
+
+  ytUrl.value = "https://example.com/not-youtube";
+  ytUrl.dispatchEvent("input");
+  assert.equal(openLink.hidden, true);
+  assert.equal(openLink.hasAttribute("href"), false);
+  assert.equal(ytUrl.classList.contains("has-open-link"), false);
+  assert.equal(label.textContent, defaultLabel);
+  assert.equal(oembedCalls.length, 0);
+
+  // 2. Known video in BRIEFINGS -> instant open icon & preview label via textContent, 0 fetches
+  ytUrl.value = "https://youtu.be/NmHhXoTckcM?t=42";
+  ytUrl.dispatchEvent("input");
+  assert.equal(openLink.hidden, false);
+  assert.equal(openLink.getAttribute("href"), "https://www.youtube.com/watch?v=NmHhXoTckcM");
+  assert.equal(ytUrl.classList.contains("has-open-link"), true);
+  assert.equal(label.textContent, "<b>Lokales Video</b> · Lokaler Kanal");
+  assert.equal(label.innerHTML, "");
+  assert.equal(label.getAttribute("title"), "<b>Lokales Video</b> · Lokaler Kanal");
+  await new Promise(resolve => setTimeout(resolve, 280));
+  assert.equal(oembedCalls.length, 0);
+
+  // 3. Unknown video -> open icon immediate, debounced oEmbed fetch, then LRU cache hit with 0 extra fetches
+  ytUrl.value = "https://www.youtube.com/shorts/abcdefghijk";
+  ytUrl.dispatchEvent("input");
+  assert.equal(openLink.hidden, false);
+  assert.equal(openLink.getAttribute("href"), "https://www.youtube.com/watch?v=abcdefghijk");
+  assert.equal(label.textContent, defaultLabel);
+  assert.equal(oembedCalls.length, 0);
+
+  await new Promise(resolve => setTimeout(resolve, 290));
+  assert.equal(oembedCalls.length, 1);
+  assert.equal(oembedCalls[0].vid, "abcdefghijk");
+  assert.ok(oembedCalls[0].signal instanceof AbortSignal);
+  assert.equal(label.textContent, "<script>alert(1)</script> Remote Video · Remote Kanal");
+  assert.equal(label.innerHTML, "");
+  assert.equal(label.getAttribute("title"), "<script>alert(1)</script> Remote Video · Remote Kanal");
+
+  // Clear and paste same URL again -> instant LRU cache hit, 0 additional fetches
+  ytUrl.value = "";
+  ytUrl.dispatchEvent("input");
+  assert.equal(openLink.hidden, true);
+  assert.equal(openLink.hasAttribute("href"), false);
+  assert.equal(label.textContent, defaultLabel);
+
+  ytUrl.value = "https://youtu.be/abcdefghijk";
+  ytUrl.dispatchEvent("input");
+  assert.equal(openLink.hidden, false);
+  assert.equal(label.textContent, "<script>alert(1)</script> Remote Video · Remote Kanal");
+  await new Promise(resolve => setTimeout(resolve, 280));
+  assert.equal(oembedCalls.length, 1);
+
+  // 4. oEmbed 401 -> completely silent, standard label intact, no status/alert, analyze button remains enabled
+  ytUrl.value = "https://youtu.be/err401video";
+  ytUrl.dispatchEvent("input");
+  assert.equal(openLink.hidden, false);
+  assert.equal(openLink.getAttribute("href"), "https://www.youtube.com/watch?v=err401video");
+  await new Promise(resolve => setTimeout(resolve, 290));
+  assert.equal(oembedCalls.length, 2);
+  assert.equal(label.textContent, defaultLabel);
+  assert.equal(getEl("statusLog").textContent, "");
+  assert.equal(getEl("statusLog").style.display, "none");
+  assert.equal(getEl("analyzeBtn").disabled, false);
+  assert.equal(alerts.length, 0);
+
+  // Re-entering negatively cached 401 URL triggers 0 further fetches
+  ytUrl.value = "";
+  ytUrl.dispatchEvent("input");
+  ytUrl.value = "https://youtu.be/err401video";
+  ytUrl.dispatchEvent("input");
+  await new Promise(resolve => setTimeout(resolve, 280));
+  assert.equal(oembedCalls.length, 2);
+  assert.equal(label.textContent, defaultLabel);
+
+  // 5. Rapid URL switch while fetch is in-flight -> aborts previous AbortController & ignores late response
+  ytUrl.value = "https://youtu.be/slowVideo01";
+  ytUrl.dispatchEvent("input");
+  await new Promise(resolve => setTimeout(resolve, 280));
+  assert.equal(oembedCalls.length, 3);
+  assert.equal(oembedCalls[2].vid, "slowVideo01");
+  assert.ok(slowSignal);
+  assert.equal(slowSignal.aborted, false);
+  assert.equal(typeof slowResolver, "function");
+
+  // Switch URL before slow fetch completes
+  ytUrl.value = "https://youtu.be/fastVideo02";
+  ytUrl.dispatchEvent("input");
+  assert.equal(slowSignal.aborted, true);
+  assert.equal(openLink.getAttribute("href"), "https://www.youtube.com/watch?v=fastVideo02");
+
+  // Wait for new URL's preview to arrive, then resolve the stale slow fetch
+  await new Promise(resolve => setTimeout(resolve, 290));
+  assert.equal(label.textContent, "Neues Video · Neuer Kanal");
+  const releaseSlow = slowResolver;
+  slowResolver = null;
+  releaseSlow();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(label.textContent, "Neues Video · Neuer Kanal");
+
+  // Because slowVideo01 was aborted (NOT negatively cached), switching back fetches it again
+  ytUrl.value = "https://youtu.be/slowVideo01";
+  ytUrl.dispatchEvent("input");
+  await new Promise(resolve => setTimeout(resolve, 290));
+  assert.equal(oembedCalls.length, 5);
+  assert.equal(oembedCalls[4].vid, "slowVideo01");
+  slowResolver();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(label.textContent, "Verspäteter Titel · Verspäteter Kanal");
+
+  // 6. History update via storage.onChanged immediately overrides a negatively cached 401 video
+  ytUrl.value = "https://youtu.be/err401video";
+  ytUrl.dispatchEvent("input");
+  assert.equal(label.textContent, defaultLabel);
+  await sandbox.chrome.storage.local.set({
+    lmaa_briefings: [
+      ...storage.lmaa_briefings,
+      {
+        id: "b-401-resolved",
+        videoId: "err401video",
+        title: "Innertube Titel",
+        channel: "Innertube Kanal",
+        markdown: "# OK",
+        ts: 3000,
+        model: "gpt-5.6-sol",
+        styleName: "Standard",
+        transcript: { content: "[00:00:01] Text", label: "TRANSKRIPT" },
+        messages: []
+      }
+    ]
+  });
+  assert.equal(label.textContent, "Innertube Titel · Innertube Kanal");
+  assert.equal(oembedCalls.length, 5);
+});

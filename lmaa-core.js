@@ -775,6 +775,81 @@
     return typeof videoId === "string" && VIDEO_ID_RE.test(videoId) ? "?v=" + videoId : "";
   }
 
+  function canonicalYoutubeUrl(videoId) {
+    return typeof videoId === "string" && VIDEO_ID_RE.test(videoId)
+      ? "https://www.youtube.com/watch?v=" + videoId
+      : "";
+  }
+
+  function findLocalVideoPreview(briefings, videoId) {
+    if (typeof videoId !== "string" || !VIDEO_ID_RE.test(videoId) || !Array.isArray(briefings)) {
+      return null;
+    }
+    const matches = briefings
+      .filter(item => item && typeof item === "object" && item.videoId === videoId)
+      .sort((left, right) => (Number(right.ts) || 0) - (Number(left.ts) || 0));
+    for (const item of matches) {
+      if (!isFallbackVideoTitle(item.title, videoId)) {
+        return {
+          title: sanitizeVideoTitle(item.title),
+          channel: sanitizeVideoChannel(item.channel)
+        };
+      }
+    }
+    return null;
+  }
+
+  function formatVideoPreviewLabel(preview, fallbackLabel) {
+    const fallback = typeof fallbackLabel === "string" ? fallbackLabel : "";
+    if (!preview || typeof preview !== "object") return fallback;
+    const title = sanitizeVideoTitle(preview.title);
+    if (!title) return fallback;
+    const channel = sanitizeVideoChannel(preview.channel);
+    return channel ? title + " · " + channel : title;
+  }
+
+  function isPreviewCache(cache) {
+    return Boolean(cache) &&
+      typeof cache.has === "function" &&
+      typeof cache.get === "function" &&
+      typeof cache.set === "function" &&
+      typeof cache.delete === "function" &&
+      typeof cache.keys === "function" &&
+      typeof cache.size === "number";
+  }
+
+  function getPreviewCacheEntry(cache, videoId) {
+    if (!isPreviewCache(cache) || typeof videoId !== "string" || !VIDEO_ID_RE.test(videoId)) {
+      return undefined;
+    }
+    if (!cache.has(videoId)) return undefined;
+    const value = cache.get(videoId);
+    cache.delete(videoId);
+    cache.set(videoId, value);
+    return value;
+  }
+
+  function setPreviewCacheEntry(cache, videoId, value, maxSize = 64) {
+    if (!isPreviewCache(cache) || typeof videoId !== "string" || !VIDEO_ID_RE.test(videoId)) {
+      return;
+    }
+    if (value === undefined) return;
+    const limit = maxSize === undefined ? 64 : (Number.isInteger(maxSize) ? maxSize : 64);
+    if (limit <= 0) {
+      cache.delete(videoId);
+      return;
+    }
+    if (cache.has(videoId)) {
+      cache.delete(videoId);
+    }
+    cache.set(videoId, value);
+    while (cache.size > limit) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      cache.delete(oldestKey);
+    }
+  }
+
   function matchesHistoryQuery(briefing, rawQuery) {
     if (!briefing || typeof briefing !== "object") return false;
     const query = typeof rawQuery === "string" ? rawQuery.trim().toLowerCase() : "";
@@ -909,8 +984,13 @@
     DEFAULT_RAPIDAPI_ENDPOINT,
     BROKEN_RAPIDAPI_ENDPOINT,
     canonicalUrl,
+    canonicalYoutubeUrl,
     extractVideoId,
     formatShortVideoUrl,
+    findLocalVideoPreview,
+    formatVideoPreviewLabel,
+    getPreviewCacheEntry,
+    setPreviewCacheEntry,
     matchesHistoryQuery,
     hasRunningJobForVideo,
     buildRapidApiRequest,

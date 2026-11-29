@@ -144,6 +144,7 @@ async function deleteBriefing(id) {
   CORE.clearChatDraft(chatDrafts, id);
   dismissBriefingToast(id);
   if (wasCurrent && !currentBriefing) $("chatInput").value = "";
+  updateUrlInputEnhancements({ preservePendingForSameVideo: true });
 }
 
 /* ───── Settings ───── */
@@ -605,6 +606,7 @@ async function updateVideoMetadata(videoId, patch) {
   if (currentBriefing) renderDetailHeader(currentBriefing);
   syncToastTitles(BRIEFINGS);
   renderHistory();
+  updateUrlInputEnhancements({ preservePendingForSameVideo: true });
   return resultCount;
 }
 
@@ -690,6 +692,7 @@ function showHome() {
   currentBriefing = null;
   renderHistory();
   updateUrlRunningHint();
+  updateUrlInputEnhancements({ preservePendingForSameVideo: true });
 }
 
 addEventListener("popstate", event => {
@@ -881,11 +884,11 @@ async function fetchTranscriptNative(videoId) {
   return { content, label: "TRANSKRIPT", embeddedMetadata };
 }
 
-async function fetchOEmbed(videoId) {
+async function fetchOEmbed(videoId, options = {}) {
+  const signal = options && options.signal ? options.signal : undefined;
   try {
-    const response = await fetch(
-      "https://www.youtube.com/oembed?url=" + encodeURIComponent(CORE.canonicalUrl(videoId)) + "&format=json"
-    );
+    const url = "https://www.youtube.com/oembed?url=" + encodeURIComponent(CORE.canonicalUrl(videoId)) + "&format=json";
+    const response = signal ? await fetch(url, { signal }) : await fetch(url);
     if (!response.ok) return null;
     const data = await response.json();
     if (!data || typeof data !== "object") return null;
@@ -1080,6 +1083,7 @@ async function runAnalysis(url, question, checkDuplicate, recovered) {
 
     log("Fertig!");
     renderHistory();
+    updateUrlInputEnhancements({ preservePendingForSameVideo: true });
     const shouldAutoOpen = CORE.shouldAutoOpenCompletedBriefing({
       isBackground: Boolean(job.background),
       isPaused: Boolean(job.paused),
@@ -1117,10 +1121,141 @@ async function runAnalysis(url, question, checkDuplicate, recovered) {
   }
 }
 
-/* Focus & running-job state (declared before init to avoid TDZ). */
+/* Focus, running-job & URL preview state (declared before init to avoid TDZ). */
 let activeJob = null;
 let focusUrl = "";
 let urlRunningHintSeq = 0;
+
+const URL_PREVIEW_DEBOUNCE_MS = 250;
+const URL_PREVIEW_CACHE_MAX = 64;
+const DEFAULT_YT_URL_LABEL = "YouTube-Link (Direkteingabe):";
+const urlPreviewCache = new Map();
+let urlPreviewTimer = null;
+let urlPreviewAbortController = null;
+let urlPreviewSeq = 0;
+let urlPreviewPendingVideoId = null;
+
+function cancelPendingUrlPreview() {
+  if (urlPreviewTimer !== null) {
+    clearTimeout(urlPreviewTimer);
+    urlPreviewTimer = null;
+  }
+  if (urlPreviewAbortController) {
+    urlPreviewAbortController.abort();
+    urlPreviewAbortController = null;
+  }
+  urlPreviewPendingVideoId = null;
+}
+
+function setUrlPreviewLabel(preview) {
+  const labelEl = $("ytUrlLabel");
+  if (!labelEl) return;
+  const formatted = CORE.formatVideoPreviewLabel(preview, DEFAULT_YT_URL_LABEL);
+  const hasPreview = Boolean(preview && CORE.sanitizeVideoTitle(preview.title));
+  labelEl.textContent = formatted;
+  if (hasPreview) {
+    labelEl.setAttribute("title", formatted);
+    labelEl.classList.add("has-preview");
+  } else {
+    if (typeof labelEl.removeAttribute === "function") labelEl.removeAttribute("title");
+    else labelEl.title = "";
+    labelEl.classList.remove("has-preview");
+  }
+}
+
+function updateUrlOpenLink(videoId) {
+  const openLink = $("ytUrlOpenLink");
+  const urlEl = $("ytUrl");
+  if (!openLink) return;
+  const canonical = CORE.canonicalYoutubeUrl(videoId);
+  if (canonical) {
+    openLink.setAttribute("href", canonical);
+    openLink.hidden = false;
+    if (urlEl) urlEl.classList.add("has-open-link");
+  } else {
+    openLink.hidden = true;
+    if (typeof openLink.removeAttribute === "function") openLink.removeAttribute("href");
+    if (urlEl) urlEl.classList.remove("has-open-link");
+  }
+}
+
+function scheduleUrlPreview(videoId) {
+  const seq = ++urlPreviewSeq;
+  urlPreviewPendingVideoId = videoId;
+  urlPreviewTimer = setTimeout(async () => {
+    urlPreviewTimer = null;
+    if (seq !== urlPreviewSeq) return;
+    const urlEl = $("ytUrl");
+    if (!urlEl || CORE.extractVideoId(urlEl.value) !== videoId) {
+      urlPreviewPendingVideoId = null;
+      return;
+    }
+
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    urlPreviewAbortController = controller;
+    const result = await fetchOEmbed(videoId, controller ? { signal: controller.signal } : {});
+    if (urlPreviewAbortController === controller) {
+      urlPreviewAbortController = null;
+    }
+    if (seq !== urlPreviewSeq || (controller && controller.signal.aborted)) return;
+    urlPreviewPendingVideoId = null;
+
+    const preview = result && result.title
+      ? { title: result.title, channel: result.channel || "" }
+      : null;
+    CORE.setPreviewCacheEntry(urlPreviewCache, videoId, preview, URL_PREVIEW_CACHE_MAX);
+
+    if (CORE.extractVideoId(urlEl.value) === videoId) {
+      setUrlPreviewLabel(preview);
+    }
+  }, URL_PREVIEW_DEBOUNCE_MS);
+}
+
+function updateUrlInputEnhancements(options = {}) {
+  const urlEl = $("ytUrl");
+  if (!urlEl) return;
+  const preservePending = Boolean(options && options.preservePendingForSameVideo);
+  const videoId = CORE.extractVideoId(urlEl.value);
+  updateUrlOpenLink(videoId);
+
+  if (!videoId) {
+    cancelPendingUrlPreview();
+    urlPreviewSeq += 1;
+    setUrlPreviewLabel(null);
+    return;
+  }
+
+  // Stage 1: Instant hit from local BRIEFINGS (0 ms, 0 network)
+  const localPreview = CORE.findLocalVideoPreview(BRIEFINGS, videoId);
+  if (localPreview) {
+    cancelPendingUrlPreview();
+    urlPreviewSeq += 1;
+    setUrlPreviewLabel(localPreview);
+    return;
+  }
+
+  // Stage 2: In-memory LRU cache (0 ms, 0 network; includes negative null hits)
+  const cached = CORE.getPreviewCacheEntry(urlPreviewCache, videoId);
+  if (cached !== undefined) {
+    cancelPendingUrlPreview();
+    urlPreviewSeq += 1;
+    setUrlPreviewLabel(cached);
+    return;
+  }
+
+  // Stage 3: Async debounced oEmbed fetch with AbortController
+  if (
+    preservePending &&
+    urlPreviewPendingVideoId === videoId &&
+    (urlPreviewTimer !== null || urlPreviewAbortController !== null)
+  ) {
+    return;
+  }
+  cancelPendingUrlPreview();
+  urlPreviewSeq += 1;
+  setUrlPreviewLabel(null);
+  scheduleUrlPreview(videoId);
+}
 
 async function getActiveAnalysisLockNames() {
   try {
@@ -1163,8 +1298,13 @@ function updateUrlRunningHint() {
   });
 }
 
-$("ytUrl").addEventListener("input", updateUrlRunningHint);
-$("ytUrl").addEventListener("change", updateUrlRunningHint);
+function handleUrlFieldChanged() {
+  updateUrlRunningHint();
+  updateUrlInputEnhancements();
+}
+
+$("ytUrl").addEventListener("input", handleUrlFieldChanged);
+$("ytUrl").addEventListener("change", handleUrlFieldChanged);
 
 /* ───── Init ───── */
 (async () => {
@@ -1174,12 +1314,14 @@ $("ytUrl").addEventListener("change", updateUrlRunningHint);
   updateActiveStyle();
   await renderRecovery();
   updateUrlRunningHint();
+  updateUrlInputEnhancements();
   history.replaceState({ view: "home" }, "");
 
   const requestedUrl = new URL(location.href).searchParams.get("youtubeUrl");
   if (extractVideoId(requestedUrl || "")) {
     $("ytUrl").value = requestedUrl;
     updateUrlRunningHint();
+    updateUrlInputEnhancements();
     return;
   }
 
@@ -1189,6 +1331,7 @@ $("ytUrl").addEventListener("change", updateUrlRunningHint);
     if (clipboardVideoId && confirm("Soll ich die YouTube-URL aus der Zwischenablage benutzen?")) {
       $("ytUrl").value = CORE.canonicalUrl(clipboardVideoId);
       updateUrlRunningHint();
+      updateUrlInputEnhancements();
       $("analyzeBtn").click();
     }
   } catch (_) {
@@ -1245,6 +1388,7 @@ $("regenerateBtn").addEventListener("click", () => {
   const url = CORE.canonicalUrl(currentBriefing.videoId);
   showHome(); $("ytUrl").value = url;
   updateUrlRunningHint();
+  updateUrlInputEnhancements();
   analyze(url, "", false);
 });
 function downloadFile(text, name, type) {
@@ -1368,6 +1512,7 @@ $("importHistory").addEventListener("change", async event => {
       $("transferStatus").textContent = `Import abgeschlossen. Neue Briefings: ${merged.addedBriefings} · Neue Chatnachrichten: ${merged.addedMessages}`;
     });
     renderHistory(); updateActiveStyle(); renderStyleSelect();
+    updateUrlInputEnhancements({ preservePendingForSameVideo: true });
 
   } catch (_) { $("transferStatus").textContent = "Import abgelehnt: ungültige, zu große oder widersprüchliche Datei. Bestehende Daten bleiben erhalten."; }
   finally { event.target.value = ""; }
@@ -1392,6 +1537,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     }
     syncToastTitles(BRIEFINGS);
     renderHistory();
+    updateUrlInputEnhancements({ preservePendingForSameVideo: true });
   }
   if (Object.keys(changes).some(key => key.startsWith("lmaa_job_"))) {
     updateUrlRunningHint();
@@ -1426,7 +1572,7 @@ async function renderRecovery() {
     const row = document.createElement("p");
     const resume = document.createElement("button"); resume.className = "btn ghost";
     resume.textContent = "Unterbrochene Analyse fortsetzen (" + (job.style?.name || "Stil") + ")";
-    resume.addEventListener("click", () => { if (activeJob) return; row.remove(); $("ytUrl").value = job.url; analyze(job.url, job.question || "", false, job); });
+    resume.addEventListener("click", () => { if (activeJob) return; row.remove(); $("ytUrl").value = job.url; updateUrlRunningHint(); updateUrlInputEnhancements(); analyze(job.url, job.question || "", false, job); });
     const discard = document.createElement("button"); discard.className = "btn ghost"; discard.textContent = "Verwerfen";
     discard.addEventListener("click", async () => { await chrome.storage.local.remove(key); row.remove(); });
     row.append(resume, discard); container.append(row);

@@ -87,6 +87,13 @@
   .duplicate-link:hover{border-color:var(--accent)}
 
   .status-log{font-size:13px;color:var(--muted);white-space:pre-wrap;background:rgba(128,128,128,0.1);padding:10px;border-radius:6px;min-height:60px;margin-top:10px;}
+  .url-preview-label{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+  .url-preview-label.has-preview{font-weight:500}
+  .url-input-wrap{position:relative;margin:8px 0 16px}
+  .url-input-wrap input[type=text]{margin:0}
+  #ytUrl.has-open-link{padding-right:40px}
+  .url-open-btn{position:absolute;top:50%;right:6px;transform:translateY(-50%);display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:5px;color:var(--muted);text-decoration:none;transition:color .12s ease,background .12s ease}
+  .url-open-btn:hover,.url-open-btn:focus-visible{color:var(--accent);background:rgba(125,92,209,.12)}
   .url-running-hint{font-size:13px;color:var(--accent);margin:-8px 0 12px;line-height:1.4}
 
   #toastContainer{position:fixed;top:66px;right:16px;z-index:40;display:flex;flex-direction:column;gap:10px;max-width:min(360px, calc(100vw - 32px));width:100%;pointer-events:none}
@@ -116,8 +123,13 @@
 <main id="view-home">
   <div class="card">
     <h2>Neue Analyse</h2>
-    <label for="ytUrl">YouTube-Link (Direkteingabe):</label>
-    <input type="text" id="ytUrl" placeholder="https://youtube.com/watch?v=...">
+    <label id="ytUrlLabel" class="url-preview-label" for="ytUrl">YouTube-Link (Direkteingabe):</label>
+    <div class="url-input-wrap">
+      <input type="text" id="ytUrl" placeholder="https://youtube.com/watch?v=...">
+      <a id="ytUrlOpenLink" class="url-open-btn" target="_blank" rel="noopener noreferrer" hidden title="In YouTube öffnen" aria-label="Video in YouTube öffnen">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+      </a>
+    </div>
     <div id="urlRunningHint" class="url-running-hint" hidden role="status" aria-live="polite">Für diesen Link läuft bereits eine Analyse.</div>
     <p id="activeStyleLabel"></p>
     <button class="btn primary" id="analyzeBtn">Briefing erstellen</button>
