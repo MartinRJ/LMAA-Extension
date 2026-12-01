@@ -2,5 +2,6 @@ _metadata/
 patch.patch
 work/
 node_modules/
+.claude/worktrees/
 OpenAI API KEY.txt
 youtube-transcripts Key.txt

@@ -215,9 +215,11 @@ Optional setzt `LMAA_CHROMIUM` den Chromium-Pfad und `LMAA_TEST_WORK` das Verzei
 | `lmaa-core.js` | pure Provider-, Metadaten-, Markdown-, UI-Policy-, Such- und Promptverträge |
 | `lmaa-data.js` | Chat-Kontext-Budgetierung (`chatContext`, `CHAT_INSTRUCTIONS`) und JSON-v1-Transferlogik (`portableBriefing`, `validateArchive`, `exportArchive`, `mergeArchive`) |
 | `vendor/katex/` | lokal gevendortes Offline-KaTeX-Bundle (`katex.min.js`, `katex.min.css`, `fonts/`, MIT-`LICENSE`), gerendert mit `trust: false` |
+| `vendor/katex/PROVENANCE.txt` | Version, Quelle, MIT-Lizenz und SHA-256-Prüfsummen des Offline-KaTeX-Bundles |
 | `lmaa-core.test.cjs` | synthetische Contract- und `node:vm`-DOM-Harness-Tests |
 | `lmaa-data.test.cjs` | synthetische Chat-Budget-, JSON-v1-Transfer-, Zeitmarken-, Chunking- und RapidAPI-Tests |
 | `tests/browser-smoke.cjs` | optionaler Playwright-Browser-Smoke mit synthetischen Providern |
+| `AGENTS.md` | kompakte Architektur-, Sicherheits-, Test- und Betriebsregeln für das Repository |
 | `docs/plan-toast-und-android-paritaet.md` | abgeschlossener Umsetzungsplan für Fokus-Schutz, Toast und Android-Parität |
 | `scratch.js` | optionale, kostenbewusste Live-Smokes |
 

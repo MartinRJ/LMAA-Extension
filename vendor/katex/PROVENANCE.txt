@@ -1,0 +1,9 @@
+Project: KaTeX
+Version: 0.16.22
+Source: https://github.com/KaTeX/KaTeX/releases
+License: MIT (see vendor/katex/LICENSE)
+Usage: Offline-bundled in LMAA-Extension, rendered with trust: false
+
+SHA-256 checksums:
+e8d885505949f3a5f4abdd5dd0d53696bd1371ad26ffbf4f310dcd77c8cdae89  vendor/katex/katex.min.js
+b668a32dd6d3c13c4f6029dfbe41dedc89ed260586f73ff8caa88b513fa0913f  vendor/katex/katex.min.css

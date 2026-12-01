@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax check
+        run: node --check lmaa-core.js lmaa-data.js lmaa.js background.js tests/browser-smoke.cjs
+      - name: Unit & contract tests
+        run: node --test lmaa-core.test.cjs lmaa-data.test.cjs
+      - name: Secret check
+        run: |
+          node -e '
+            const fs = require("fs"), path = require("path"), { execFileSync } = require("child_process");
+            const files = execFileSync("git", ["ls-files", "-z"]).toString("utf8").split("\0").filter(Boolean);
+            const bad = new Set(["OpenAI API KEY.txt", "youtube-transcripts Key.txt", ".env"]);
+            const rx = [new RegExp(["sk", "proj", ""].join("-")), new RegExp(["BEGIN", "(?:[A-Z0-9 ]+ )?PRIVATE", "KEY"].join(" "))];
+            const hits = files.flatMap((f) => [
+              ...(bad.has(path.basename(f)) ? ["file:" + f] : []),
+              ...(rx.some((r) => r.test(fs.readFileSync(f, "utf8"))) ? ["pattern:" + f] : []),
+            ]);
+            if (hits.length) { console.error(hits.join("\n")); process.exit(1); }
+            console.log("Secret check OK (" + files.length + " tracked files)");
+          '
