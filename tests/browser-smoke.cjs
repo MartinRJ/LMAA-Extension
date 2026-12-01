@@ -62,7 +62,7 @@ const work = process.env.LMAA_TEST_WORK || path.join(root, 'work');
     assert.match(requests[1].input[0].content,/Nur synthetische Quelle/);
     const firstId=await page.evaluate(()=>currentBriefing.id);
     await page.reload();
-    const search=page.getByLabel('Titel oder Kanal suchen');
+    const search=page.getByLabel('Titel, Kanal oder Video-ID suchen');
     const entries=page.locator('#historyList .history-item');
     const fullCount=await entries.count();
     assert.ok(fullCount>0);

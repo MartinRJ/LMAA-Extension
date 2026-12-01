@@ -6,7 +6,7 @@ Die Extension ist ein eigenständiger Browser-Port des Android-Projekts [MartinR
 
 ## Aktuell in 1.2.0
 
-- Unter **Historie → Titel oder Kanal suchen** filtert die Liste bei jedem Tastendruck nach Titel, Kanalname, Video-ID oder Kurz-URL (`?v=<videoId>`), unabhängig von Groß- und Kleinschreibung. Leere das Feld, um alle Briefings wieder anzuzeigen.
+- Unter **Historie → Titel, Kanal oder Video-ID suchen** filtert die Liste bei jedem Tastendruck nach Titel, Kanalname, Video-ID oder Kurz-URL (`?v=<videoId>`), unabhängig von Groß- und Kleinschreibung. Leere das Feld, um alle Briefings wieder anzuzeigen.
 - Der Briefing-Chat kann für aktuelle Fragen im Web recherchieren. Die Quellen erscheinen als anklickbare Links direkt in der Antwort und bleiben beim Verlaufstransfer erhalten. Das Briefing selbst wird aus dem Videomaterial erstellt.
 - Unter **Verwaltung → Verlauf importieren** siehst du, wie viele Briefings und Chatnachrichten neu hinzugekommen sind. Importierst du dieselbe Datei erneut, stehen beide Zähler auf null. Widersprechen sich bei gleicher Briefing-ID die Transkriptsprache oder der Anbieter, wird der gesamte Import abgebrochen.
 
@@ -95,7 +95,7 @@ Nach Änderungen an `manifest.json` oder `network-rules.json` muss die Erweiteru
 ## Verwendung
 
 1. Einen vollständigen YouTube-Link einfügen.
-2. **Analysieren** wählen.
+2. **Briefing erstellen** (oder **Gezielte Frage**) wählen.
 3. Falls bereits ein Briefing für dieselbe Video-ID existiert, entweder das neueste vorhandene Briefing öffnen oder bewusst ein neues erstellen.
 4. Das fertige Briefing in der Historie öffnen oder kopieren.
 
@@ -129,7 +129,7 @@ Die Erweiterung fordert nur die für den lokalen Workflow erforderlichen Berecht
 - `unlimitedStorage`: vollständige Transkripte und Chatverläufe lokal ohne das 10-MiB-Standardkontingent speichern
 - `activeTab`: beim bewussten Klick auf das Extension-Symbol die URL des aktiven YouTube-Tabs übernehmen
 - `clipboardRead`: beim Öffnen optional eine enthaltene YouTube-URL erkennen (die Verwendung erfolgt erst nach Bestätigung)
-- YouTube-Hostzugriff: Metadaten, Playerdaten und Captions abrufen
+- `https://*.youtube.com/*`: Metadaten, Playerdaten und Captions abrufen
 - `api.openai.com`: Briefings erzeugen
 - `*.p.rapidapi.com`: optional konfigurierte RapidAPI-Provider aufrufen
 - `declarativeNetRequestWithHostAccess`: den von Chrome automatisch gesetzten `Origin`-Header ausschließlich für den intern markierten LMAA-Innertube-Playerrequest entfernen; YouTube beantwortet diesen Request mit Extension-Origin andernfalls mit HTTP 403
@@ -149,57 +149,49 @@ Wichtig: Dieser Browser-Port speichert Einstellungen derzeit in `chrome.storage.
 
 Eingehende URLs, Metadaten, Transkripte, Suchergebnisse und Modell-Markdown gelten als unvertrauenswürdig. Die Extension validiert Video-IDs und Netzwerkziele, führt kein geliefertes HTML aus und begrenzt gerenderte Links auf HTTPS.
 
+## Architektur & Multi-Tab-Synchronisation
+
+Die Extension folgt einem klaren 3-Schichten-Schnitt auf einem minimalen Manifest-V3-Unterbau:
+
+- **`lmaa-core.js` (pure Verträge, ohne DOM/Netzwerk):** URL- und Video-ID-Validierung, 3-stufige Metadaten-Auflösung und Sanitisierung, RapidAPI-Templates und eingeschränkte cURL-Teilmenge, Innertube-/Caption-Auswahl, OpenAI-Responses-Payloads, sicheres Markdown (einschließlich balancierter Link-Klammern und Zeitmarken), Fokus-/Auto-Open-Policy, Chat-Entwürfe, LRU-Vorschau-Cache sowie Suche und Job-Matching.
+- **`lmaa-data.js` (Chat-Budget & portabler Datentransfer):** verlustfreie Chat-Kontext-Budgetierung (300.000 UTF-8-Bytes einschließlich Framing-Reserve, ohne Zusammenfassungen) sowie Export, Validierung und konfliktfreies Zusammenführen des JSON-v1-Verlaufsarchivs (`lmaa-history`).
+- **`lmaa.js` + `lmaa.html` (UI, Persistenz & Orchestrierung):** Oberfläche, Toast-Stack rechts oben, Modals, `chrome.storage.local`-Persistenz sowie Analyse- und Chat-Orchestrierung (inklusive Offline-Formelrendering über `vendor/katex/` mit `trust: false`).
+- **`background.js` + `network-rules.json` (MV3-Unterbau):** minimaler Service Worker zum Öffnen von LMAA im neuen Tab und eng begrenzte `declarativeNetRequest`-Origin-Regel für den markierten YouTube-Innertube-Request.
+
+**Multi-Tab-Synchronisation:** Pro geöffnetem Extension-Tab läuft maximal ein aktiver Analysejob (`activeJob`). Mehrere offene LMAA-Tabs koordinieren konkurrierende Schreibzugriffe und laufende Operationen über Web Locks (`navigator.locks` für `lmaa-history`, `lmaa-analysis-<id>` und `lmaa-chat-<id>`) sowie `chrome.storage.onChanged`. Änderungen an Historie, Metadaten, Detailansicht oder Laufend-Hinweisen synchronisieren dadurch live über offene Tabs hinweg, ohne getippte Chat-Entwürfe zu verwerfen.
+
 ## Entwicklung und Tests
 
-Die Kernlogik besitzt keine externen JavaScript-Abhängigkeiten. Mit installiertem Node.js können die synthetischen Unit-, Contract- und `node:vm`-DOM-Harness-Tests ausgeführt werden:
+Die Kernlogik (`lmaa-core.js`, `lmaa-data.js`, `lmaa.js`) besitzt `0` externe Laufzeit-Dependencies; für Mathematikformeln in der UI ist KaTeX offline unter `vendor/katex/` mitgeliefert (`trust: false`).
+
+Das Testkonzept ist zweistufig aufgebaut und arbeitet vollständig mit synthetischen Daten:
+
+### 1. Synthetische Node-Tests (Standard, ohne Playwright)
+
+Mit installiertem Node.js laufen alle **53** synthetischen Unit-, Contract- und `node:vm`-DOM-Harness-Tests direkt ohne Browser-Abhängigkeiten:
 
 ```powershell
 node --test lmaa-core.test.cjs lmaa-data.test.cjs
 ```
 
-Die Tests decken unter anderem folgende Verträge ab:
+Die Suite deckt unter anderem folgende Verträge ab:
 
-- RapidAPI-Defaultprofil, Template-Ersetzung und Host-/Keygrenzen
+- RapidAPI-Defaultprofil, Template-Ersetzung, eingeschränktes cURL-Parsing und Host-/Keygrenzen
 - YouTube-Innertube-Request, Caption-Auswahl sowie oEmbed-/Innertube-Metadatenauflösung inkl. Überschreibschutz und Leer-Kanal-Formatierung
 - OpenAI Responses mit exakt `gpt-5.6-sol`, `store: false` und leerer Toolliste (Briefing) bzw. optionaler Websuche (Chat)
 - Fokus-Schutz, klickbarer Toast rechts oben und Chat-Entwürfe pro Briefing im `node:vm`-DOM-Harness
 - Metadaten-Bearbeitung pro `videoId`, Kurz-URL `?v=<videoId>` in Anzeige/Suche, Laufend-Hinweis sowie URL-Feld-Vorschau (History-Instant-Hit, LRU-Cache, Debounce)
 - sicheres Markdown für Tabellen, Blockquotes, HTTPS-Zeitmarkenlinks und HTTPS-Links mit balancierten Klammern
-- Verlaufsexport/-import im JSON-v1-Format, Chat-Budgetierung und Auswahl des neuesten Briefings bei Duplikaten
+- Verlaufsexport/-import im JSON-v1-Format, Chat-Budgetierung, Unicode-sicheres Chunking und Auswahl des neuesten Briefings bei Duplikaten
 - Manifest-Berechtigungen und die eng begrenzte Origin-Regel
 
-`scratch.js` enthält optionale Live-Smokes. Sie können echte Providerkosten oder RapidAPI-Kontingent verbrauchen und sollten nur bewusst mit separaten Testkeys verwendet werden. Die normalen Tests verwenden ausschließlich synthetische Werte.
+`scratch.js` enthält optionale Live-Smokes. Sie können echte Providerkosten oder RapidAPI-Kontingent verbrauchen und sollten nur bewusst mit separaten Testkeys verwendet werden.
 
-## Projektstruktur
+### 2. Optionaler Playwright-Browser-Smoke (`tests/browser-smoke.cjs`)
 
-| Datei | Zweck |
-|---|---|
-| `manifest.json` | Manifest V3, Host- und API-Berechtigungen |
-| `background.js` | öffnet die Anwendung über das Extension-Symbol |
-| `network-rules.json` | eng begrenzte Headerregel für YouTube Innertube |
-| `lmaa.html` | Benutzeroberfläche und Styles |
-| `lmaa.js` | UI, Speicherung und Analysepipeline |
-| `lmaa-core.js` | validierte Provider-, Markdown-, UI-Policy- und Promptverträge |
-| `lmaa-data.js` | History-, Chat-Budget-, Metadaten- und JSON-v1-Transferlogik |
-| `lmaa-core.test.cjs` | synthetische Contract- und `node:vm`-DOM-Harness-Tests |
-| `lmaa-data.test.cjs` | synthetische Daten-, History-, Metadaten- und Transfer-Tests |
-| `docs/plan-toast-und-android-paritaet.md` | abgeschlossener Umsetzungsplan für Fokus-Schutz, Toast und Android-Parität |
-| `scratch.js` | optionale, kostenbewusste Live-Smokes |
+`tests/browser-smoke.cjs` lädt die echte entpackte Extension in ein isoliertes Chromium-Profil und prüft frühe/späte gezielte Fragen, Stil-Snapshots, Zeitmarken, Chat-Persistenz/Isolation/Retry, Live-Suche, Export/Import ohne Duplikate, unterbrochene Jobs, langes Transkript und schmale Dark-Mode-Darstellung. Alle Provider werden gemockt; es werden keine echten Schlüssel und keine kostenpflichtigen Requests verwendet.
 
-## Verhältnis zum Hauptprojekt
-
-Das Android-Hauptprojekt befindet sich unter [github.com/MartinRJ/LMAA](https://github.com/MartinRJ/LMAA). Es bietet unter anderem die native Android-App mit Room-Historie, WorkManager-Wiederaufnahme und Keystore-/Tink-geschütztem BYOK-Speicher. Die Browserextension ist ein separater Port für den persönlichen Desktop-Workflow und kein Ersatz für diese Android-spezifischen Sicherheits- und Persistenzmechanismen.
-
-## Browser-Smoke mit synthetischen Providern und Teststand
-
-`tests/browser-smoke.cjs` lädt die echte entpackte Extension in ein isoliertes
-Chromium-Profil. Er prüft frühe/späte gezielte Fragen, Stil-Snapshots, Zeitmarken,
-Chat-Persistenz/Isolation/Retry, Export/Import ohne Duplikate, unterbrochene Jobs,
-langes Transkript und schmale Dark-Mode-Darstellung. Alle Provider werden gemockt;
-keine echten Schlüssel und keine kostenpflichtigen Requests.
-
-Getestet mit Playwright **1.57.0** (Apache-2.0, ausschließlich Testwerkzeug,
-keine Produkt-Dependency). Installation beispielsweise in `work/testing`:
+Getestet mit Playwright **1.57.0** (Apache-2.0, ausschließlich Testwerkzeug, keine Produkt-Dependency). Installation beispielsweise in `work/testing`:
 
 ```sh
 npm install --prefix work/testing --no-save playwright@1.57.0
@@ -207,8 +199,30 @@ node work/testing/node_modules/playwright/cli.js install chromium
 LMAA_PLAYWRIGHT="$PWD/work/testing/node_modules/playwright" node tests/browser-smoke.cjs
 ```
 
-Optional: `LMAA_CHROMIUM` setzt den Chromium-Pfad, `LMAA_TEST_WORK` das Verzeichnis
-für temporäre Profile, synthetischen Export und Screenshots. Standardmäßig liegt
-alles unter dem ignorierten `work/`. Der Test entfernt sein Browserprofil danach.
+Optional setzt `LMAA_CHROMIUM` den Chromium-Pfad und `LMAA_TEST_WORK` das Verzeichnis für temporäre Profile, synthetischen Export und Screenshots (Standard: das ignorierte Verzeichnis `work/`). Der Test entfernt sein Browserprofil danach selbstständig.
 
-Stand vom 30. November 2026 bestehen **53 Node-Tests** (`node --test lmaa-core.test.cjs lmaa-data.test.cjs`, Unit-/Contract-Tests sowie `node:vm`-DOM-Harness); die sechs Erweiterungen vom 30. November 2026 wurden zusätzlich manuell in Chrome abgenommen. Playwright war am 30. November 2026 lokal nicht installiert; die letzte automatisierte Ausführung von `tests/browser-smoke.cjs` stammt vom 8. November 2026 (damals 22 Node-Tests plus Browser-Smoke mit synthetischen Providerantworten für u. a. Live-Suche, Leeren des Suchfelds und Importmeldung bei Wiederimport). Der Transfer zwischen Extension und Android wurde im persönlichen Einsatz in beiden Richtungen bestätigt. Das gemeinsame Dateiformat ist im [Leitfaden für Verlauf und Chat](https://github.com/MartinRJ/LMAA/blob/main/docs/verlauf-und-chat.md) beschrieben.
+**Teststand (Stand 30. November 2026):** **53/53** Node-Tests (`lmaa-core.test.cjs` + `lmaa-data.test.cjs` inkl. `node:vm`-DOM-Harness) bestehen; die sechs UX- & Android-Paritäts-Erweiterungen vom 30. November 2026 wurden zusätzlich manuell in Chrome abgenommen. Playwright war am 30. November 2026 lokal nicht installiert; der letzte automatisierte Lauf von `tests/browser-smoke.cjs` ist historisch vom 8. November 2026 (damals 22 Node-Tests plus Browser-Smoke mit synthetischen Providerantworten).
+
+## Projektstruktur
+
+| Datei / Ordner | Zweck |
+|---|---|
+| `manifest.json` | Manifest V3, Host- und API-Berechtigungen |
+| `background.js` | MV3 Service Worker, öffnet LMAA über das Extension-Symbol |
+| `network-rules.json` | eng begrenzte `declarativeNetRequest`-Origin-Regel für YouTube Innertube |
+| `lmaa.html` | Benutzeroberfläche, Toast-Container, Modals und Styles |
+| `lmaa.js` | UI, Multi-Tab-Sync, `chrome.storage.local`-Persistenz und Analyse-/Chat-Orchestrierung |
+| `lmaa-core.js` | pure Provider-, Metadaten-, Markdown-, UI-Policy-, Such- und Promptverträge |
+| `lmaa-data.js` | Chat-Kontext-Budgetierung (`chatContext`, `CHAT_INSTRUCTIONS`) und JSON-v1-Transferlogik (`portableBriefing`, `validateArchive`, `exportArchive`, `mergeArchive`) |
+| `vendor/katex/` | lokal gevendortes Offline-KaTeX-Bundle (`katex.min.js`, `katex.min.css`, `fonts/`, MIT-`LICENSE`), gerendert mit `trust: false` |
+| `lmaa-core.test.cjs` | synthetische Contract- und `node:vm`-DOM-Harness-Tests |
+| `lmaa-data.test.cjs` | synthetische Chat-Budget-, JSON-v1-Transfer-, Zeitmarken-, Chunking- und RapidAPI-Tests |
+| `tests/browser-smoke.cjs` | optionaler Playwright-Browser-Smoke mit synthetischen Providern |
+| `docs/plan-toast-und-android-paritaet.md` | abgeschlossener Umsetzungsplan für Fokus-Schutz, Toast und Android-Parität |
+| `scratch.js` | optionale, kostenbewusste Live-Smokes |
+
+## Verhältnis zum Hauptprojekt
+
+Das Android-Hauptprojekt befindet sich unter [github.com/MartinRJ/LMAA](https://github.com/MartinRJ/LMAA). Es bietet unter anderem die native Android-App mit Room-Historie, WorkManager-Wiederaufnahme und Keystore-/Tink-geschütztem BYOK-Speicher. Die Browserextension ist ein separater Port für den persönlichen Desktop-Workflow und kein Ersatz für diese Android-spezifischen Sicherheits- und Persistenzmechanismen.
+
+Der Verlaufstransfer im JSON-v1-Format zwischen Extension und Android wurde im persönlichen Einsatz in beiden Richtungen bestätigt. Das gemeinsame Dateiformat ist im [Leitfaden für Verlauf und Chat](https://github.com/MartinRJ/LMAA/blob/main/docs/verlauf-und-chat.md) beschrieben.

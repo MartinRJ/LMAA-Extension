@@ -86,6 +86,6 @@ Alle 6 Pakete wurden als 1-Task-Slices nach striktem Funktionslevel-TDD (`RED ->
 ## 4. Verifikations- & Abschlussnachweis (2026-11-30)
 
 1. **Strikte TDD (`RED -> GREEN -> REFACTOR`) erfüllt:** Alle 6 Pakete wurden in separaten, sauberen Commits (`12a2955`, `fdc4179`, `2c6772b`, `7061c59`, `e088fe5`, `97beb18`) umgesetzt; `node --test lmaa-core.test.cjs lmaa-data.test.cjs` schließt mit **`53/53`** bestandenen Tests (Unit-/Contract-Tests + `node:vm`-DOM-Harness) grün ab.
-2. **Hygiene & Sicherheit erfüllt:** Keine neuen npm-Dependencies (`0` externe Pakete), keine Secret-Leaks, alle Dateien in `UTF-8` ohne BOM und `LF`-only.
+2. **Hygiene & Sicherheit erfüllt:** Keine neuen npm-Dependencies (`0` externe Pakete), keine Secret-Leaks, alle in den 6 Paketen geänderten/neuen Dateien in `UTF-8` ohne BOM und `LF`-only.
 3. **Chrome-Abnahme erfolgt:** Alle 6 Erweiterungen wurden vom Nutzer manuell in Chrome erfolgreich geprüft. `tests/browser-smoke.cjs` wurde am 30. November 2026 nicht erneut ausgeführt, da Playwright lokal nicht installiert war (letzter Playwright-Nachweis: 8. November 2026).
 4. **Repository-Status:** Alle Commits liegen lokal auf `main` (kein ungefragter Push); Ticket-Status wird im LMAA-Beads-Board nachgeführt.
